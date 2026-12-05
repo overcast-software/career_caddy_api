@@ -273,7 +273,7 @@ class Command(BaseCommand):
                         job_post=post,
                         user=guest,
                         score=rng.randint(55, 96),
-                        status="complete",
+                        status="completed",
                     )
                     scored += 1
 

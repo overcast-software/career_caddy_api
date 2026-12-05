@@ -333,7 +333,7 @@ class Command(BaseCommand):
         # ── Scores ──────────────────────────────────────────────────────────
         Score.objects.create(
             score=85,
-            status="complete",
+            status="completed",
             explanation=SCORE_1_EXPLANATION,
             job_post=post1,
             resume=resume,
@@ -341,7 +341,7 @@ class Command(BaseCommand):
         )
         Score.objects.create(
             score=72,
-            status="complete",
+            status="completed",
             explanation=SCORE_2_EXPLANATION,
             job_post=post3,
             resume=resume,
@@ -349,7 +349,7 @@ class Command(BaseCommand):
         )
         Score.objects.create(
             score=91,
-            status="complete",
+            status="completed",
             explanation=SCORE_3_EXPLANATION,
             job_post=post4,
             resume=resume,
@@ -364,7 +364,7 @@ class Command(BaseCommand):
             company=bushwood,
             resume=resume,
             favorite=True,
-            status="complete",
+            status="completed",
         )
         CoverLetter.objects.create(
             content=COVER_LETTER_2,
@@ -373,7 +373,7 @@ class Command(BaseCommand):
             company=spackler,
             resume=resume,
             favorite=False,
-            status="complete",
+            status="completed",
         )
 
         # ── Summary ─────────────────────────────────────────────────────────
@@ -381,7 +381,7 @@ class Command(BaseCommand):
             content=SUMMARY_CONTENT,
             user=guest,
             job_post_id=post1.id,
-            status="complete",
+            status="completed",
         )
 
         # ── Applications ────────────────────────────────────────────────────
@@ -425,7 +425,7 @@ class Command(BaseCommand):
                 question=q,
                 content=q_data["answer"],
                 favorite=True,
-                status="complete",
+                status="completed",
             )
 
         self.stdout.write(self.style.SUCCESS(
