@@ -30,6 +30,7 @@ from rest_framework import status as http_status
 from rest_framework.test import APIClient
 
 from job_hunting.api.views import admin as admin_views
+from job_hunting.lib import ai_client
 from job_hunting.lib.parsers import job_matcher
 
 
@@ -80,8 +81,8 @@ class JobMatcherRoleRegistrationTests(TestCase):
         pick.
         """
         _, _, _, registry_default = _spec("job_matcher")
-        self.assertNotEqual(registry_default, admin_views._DEFAULT_MODEL)
-        self.assertNotEqual(job_matcher._DEFAULT_MODEL, admin_views._DEFAULT_MODEL)
+        self.assertNotEqual(registry_default, ai_client.GLOBAL_DEFAULT_MODEL)
+        self.assertNotEqual(job_matcher._DEFAULT_MODEL, ai_client.GLOBAL_DEFAULT_MODEL)
 
 
 class AgentModelsSurfaceTests(TestCase):

@@ -43,6 +43,87 @@ _PROVIDER_KEY_ENV = {
 }
 
 
+# ---------------------------------------------------------------------------
+# The role registry.
+#
+# Every AI role in the api is a row here, and a row is the ONLY thing that
+# decides which model a role runs on. It lived in api/views/admin.py until
+# CC-300, which meant the one place that knew all the roles was a view —
+# unreachable from the code that actually builds the agents, so each caller
+# re-derived its own default and they drifted.
+#
+# Each row is (role, purpose, env_var, default). Resolution order for any
+# role is its own env var, then CADDY_DEFAULT_MODEL, then the row's default.
+# ---------------------------------------------------------------------------
+
+GLOBAL_DEFAULT_MODEL = "openai:gpt-4o-mini"
+
+
+def global_default_model():
+    """The model a role falls back to when it has no opinion of its own."""
+    return os.environ.get("CADDY_DEFAULT_MODEL") or GLOBAL_DEFAULT_MODEL
+
+
+def global_default_source():
+    return "env" if os.environ.get("CADDY_DEFAULT_MODEL") else "default"
+
+
+def agent_roles():
+    """Every AI role, with the env var and default that configure it."""
+    g = global_default_model()
+    caddy_default_set = bool(os.environ.get("CADDY_DEFAULT_MODEL"))
+    return [
+        # agents/ side — these route through agent_factory.get_model() in the
+        # agents submodule, not through build_agent here. Listed so the admin
+        # page shows the whole surface.
+        ("caddy", "Career Caddy CRUD agent", "CADDY_MODEL", g),
+        ("chat", "In-app chat sidebar", "CHAT_MODEL", g),
+        ("chat_smart", "Smarter-mode chat override (per-turn opt-in)", "CHAT_SMART_MODEL", "anthropic:claude-sonnet-4-6"),
+        ("job_extractor", "Structured extraction from job text", "JOB_EXTRACTOR_MODEL", g),
+        ("browser_scraper", "Browser-driven scrape agent", "BROWSER_SCRAPER_MODEL", g),
+        # api side — every one of these resolves through build_agent below.
+        ("resume_ingest", "Parses uploaded resume into structured records", "RESUME_INGEST_MODEL", g if caddy_default_set else "openai:gpt-4o"),
+        ("job_parser", "Extracts JobPost fields from scraped HTML", "JOB_PARSER_MODEL", g if caddy_default_set else "openai:gpt-4o"),
+        ("hint_generator", "Suggests scrape selectors / tier-0 hints", "HINT_GENERATOR_MODEL", "openai:gpt-4o-mini"),
+        ("description_arbiter", "Picks between two job descriptions when scrapes disagree", "DESCRIPTION_ARBITER_MODEL", "openai:gpt-4o-mini"),
+        ("completeness_reviewer", "Final gate: does an extracted post read like a real job posting", "COMPLETENESS_REVIEWER_MODEL", "anthropic:claude-haiku-4-5"),
+        ("answer", "Answers an application question from career data", "ANSWER_MODEL", "openai:gpt-5"),
+        ("cover_letter", "Writes a cover letter for a job post", "COVER_LETTER_MODEL", "openai:gpt-5"),
+        ("summary", "Summarises a job post for the list view", "SUMMARY_MODEL", "openai:gpt-5"),
+        ("job_matcher", "Picks the job post an application page belongs to", "JOB_MATCHER_MODEL", "openai:gpt-5"),
+        ("job_scorer", "Scores how well a job post matches the user's profile", "SCORE_MODEL", "openai:gpt-5"),
+    ]
+
+
+def role_spec(role):
+    """The (env_var, default) pair for one role. Raises on an unknown role."""
+    for name, _purpose, env_var, default in agent_roles():
+        if name == role:
+            return env_var, default
+    raise ValueError(
+        f"Unknown AI role {role!r}. Known roles: "
+        f"{', '.join(r[0] for r in agent_roles())}."
+    )
+
+
+def model_spec_for_role(role):
+    """The resolved 'provider:model' string this role will run on."""
+    env_var, default = role_spec(role)
+    return _raw_model_setting(env_var, default)
+
+
+def agent_for_role(role, **kwargs):
+    """Build the Agent for a named role. The entry point callers should use."""
+    env_var, default = role_spec(role)
+    return build_agent(env_var, default, **kwargs)
+
+
+def credential_missing_for_role(role):
+    """Message naming the credential this role needs, or None if it has one."""
+    env_var, default = role_spec(role)
+    return provider_credential_missing(env_var, default)
+
+
 def _raw_model_setting(env_var, default):
     """The role's configured model string, before any parsing.
 
@@ -54,12 +135,18 @@ def _raw_model_setting(env_var, default):
     return str(raw).strip() or str(default).strip()
 
 
-def split_model_spec(spec, source="model"):
+def split_model_spec(spec, source="model", require_prefix=False):
     """Split a model setting into (provider, bare_name).
 
     A value with no prefix is read as OpenAI — that is what every bare id in
     this codebase has always meant, and existing deployments set
     ANSWER_MODEL=gpt-4o.
+
+    `require_prefix=True` refuses a bare name instead. The structured roles
+    (the extractor, the arbiter, the reviewer, the matcher) have always
+    demanded an explicit provider, because a bare name there is how the Tier2
+    misroute happened. Their callers keep that strictness; the prose roles
+    keep the lenient default so an existing ANSWER_MODEL=gpt-4o still works.
 
     An UNKNOWN provider raises here, at config time, rather than surfacing
     later as a baffling model_not_found from whichever SDK happened to get
@@ -69,14 +156,18 @@ def split_model_spec(spec, source="model"):
     """
     spec = str(spec).strip()
     if ":" not in spec:
+        if require_prefix:
+            raise ValueError(
+                f"{source}={spec!r} must use 'provider:model' form "
+                "(e.g. 'openai:gpt-4o', 'anthropic:claude-haiku-4-5')."
+            )
         return "openai", spec
     provider, bare = spec.split(":", 1)
     provider, bare = provider.strip().lower(), bare.strip()
     if provider not in SUPPORTED_PROVIDERS:
         raise ValueError(
-            f"{source}={spec!r} names provider {provider!r}, which this api "
-            f"cannot build a client for. Supported: "
-            f"{', '.join(SUPPORTED_PROVIDERS)}."
+            f"Unknown provider {provider!r} in {source}={spec!r}. "
+            f"Supported: {', '.join(SUPPORTED_PROVIDERS)}."
         )
     if not bare:
         raise ValueError(f"{source}={spec!r} names provider {provider!r} with no model.")
@@ -116,26 +207,24 @@ def resolve_model(env_var, default):
     return bare
 
 
-def build_prose_agent(provider, bare_name, system_prompt, temperature=None, timeout=None):
-    """A pydantic-ai Agent for a plain-prose role, bound to `provider`.
+def model_for(provider, bare_name):
+    """Build the pydantic-ai model object for one provider.
 
-    Prose roles have no structured output_type — the model's job is to write
-    text — so this returns a str-output Agent. Everything else mirrors
-    job_post_extractor._build_agent_for_model: one model class per provider,
-    the anthropic SDK imported lazily so installs that only configure
-    OpenAI/Ollama don't need it.
+    THE ONLY PLACE IN THIS CODEBASE THAT NAMES A PROVIDER SDK. Before CC-300
+    there were eight copies of this dispatch — ai_client, the extractor, the
+    arbiter, the completeness reviewer, the job matcher, resume ingest, the
+    scorer, and the raw OpenAI client below. They disagreed about which
+    providers existed and about what a missing prefix meant, so "point the
+    api at Anthropic" was five different edits with five different answers.
 
-    `temperature` and `timeout` become model_settings. On the OpenAI side
-    both prose services still use the raw SDK, so the gpt-5
-    temperature-rejection retry (see rejects_temperature below) stays where
-    it is and does not need repeating here.
+    Add a provider here, add it to SUPPORTED_PROVIDERS, and every role can
+    use it. Nowhere else should import a model class.
     """
-    from pydantic_ai import Agent
     from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
     from pydantic_ai.providers.ollama import OllamaProvider
 
     if provider == "ollama":
-        model = OpenAIChatModel(
+        return OpenAIChatModel(
             model_name=bare_name,
             provider=OllamaProvider(
                 base_url=os.environ.get(
@@ -143,18 +232,82 @@ def build_prose_agent(provider, bare_name, system_prompt, temperature=None, time
                 )
             ),
         )
-    elif provider == "anthropic":
-        # Lazy — keeps the anthropic SDK optional.
+    if provider == "anthropic":
+        # Lazy — keeps the anthropic SDK optional for installs that only
+        # configure OpenAI or Ollama.
         from pydantic_ai.models.anthropic import AnthropicModel
 
-        model = AnthropicModel(bare_name)
-    elif provider == "openai":
-        model = OpenAIResponsesModel(bare_name)
-    else:
-        raise ValueError(
-            f"Unknown provider {provider!r}. Supported: "
-            f"{', '.join(SUPPORTED_PROVIDERS)}."
-        )
+        return AnthropicModel(bare_name)
+    if provider == "openai":
+        return OpenAIResponsesModel(bare_name)
+    raise ValueError(
+        f"Unknown provider {provider!r}. Supported: "
+        f"{', '.join(SUPPORTED_PROVIDERS)}."
+    )
+
+
+def build_agent(
+    env_var,
+    default,
+    *,
+    system_prompt=None,
+    output_type=None,
+    temperature=None,
+    timeout=None,
+    model_spec=None,
+    require_prefix=False,
+    **agent_kwargs,
+):
+    """A pydantic-ai Agent for one role, on whichever provider it is set to.
+
+    This is the adapter every AI role goes through. A caller names its ROLE
+    (by the env var that configures it) and says what shape it wants back.
+    It never names a provider, an SDK or a model id.
+
+    `output_type` is the only thing that separates a structured role from a
+    prose one. Pass a pydantic model for structured extraction; leave it
+    None for text.
+
+    `model_spec` overrides the env lookup entirely — used by the scrape
+    graph's tiers, which escalate to a specific model without disturbing the
+    role's configured default.
+    """
+    spec = model_spec or _raw_model_setting(env_var, default)
+    provider, bare = split_model_spec(
+        spec, source=env_var, require_prefix=require_prefix
+    )
+    model = model_for(provider, bare)
+
+    settings = {}
+    if temperature is not None:
+        settings["temperature"] = temperature
+    if timeout is not None:
+        settings["timeout"] = timeout
+
+    from pydantic_ai import Agent
+
+    kwargs = {"model_settings": settings or None}
+    if system_prompt is not None:
+        kwargs["system_prompt"] = system_prompt
+    if output_type is not None:
+        kwargs["output_type"] = output_type
+    # Anything else the role needs on the Agent itself — `retries`, for one,
+    # which the job matcher spends on a self-contradiction.
+    kwargs.update(agent_kwargs)
+    return Agent(model, **kwargs)
+
+
+def build_prose_agent(provider, bare_name, system_prompt, temperature=None, timeout=None):
+    """A str-output Agent for a prose role, bound to an already-split spec.
+
+    Kept because AnswerService and CoverLetterService resolve the provider
+    themselves — they branch on it for the raw-OpenAI path — so they arrive
+    here with (provider, bare_name) rather than an env var. `build_agent` is
+    the entry point for everything else.
+    """
+    from pydantic_ai import Agent
+
+    model = model_for(provider, bare_name)
 
     settings = {}
     if temperature is not None:

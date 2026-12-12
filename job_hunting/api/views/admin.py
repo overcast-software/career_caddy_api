@@ -38,55 +38,14 @@ from job_hunting.models import (
 logger = logging.getLogger(__name__)
 
 
-_DEFAULT_MODEL = "openai:gpt-4o-mini"
-
-
-def _resume_ingest_default() -> str:
-    """Mirror IngestResume.get_agent() fallback chain."""
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        return "anthropic:claude-sonnet-4-6"
-    if os.environ.get("OPENAI_API_KEY"):
-        return "openai:gpt-5"
-    return "ollama:qwen3-coder"
-
-
-def _agent_role_specs():
-    """Each entry: (role, purpose, env_var, default_fn) — any env var is overridable."""
-    global_default = os.environ.get("CADDY_DEFAULT_MODEL") or _DEFAULT_MODEL
-    return [
-        # ai/ agents — route through agent_factory.get_model()
-        ("caddy", "Career Caddy CRUD agent", "CADDY_MODEL", global_default),
-        ("chat", "In-app chat sidebar", "CHAT_MODEL", global_default),
-        ("chat_smart", "Smarter-mode chat override (per-turn opt-in)", "CHAT_SMART_MODEL", "anthropic:claude-sonnet-4-6"),
-        ("job_extractor", "Structured extraction from job text", "JOB_EXTRACTOR_MODEL", global_default),
-        ("browser_scraper", "Browser-driven scrape agent", "BROWSER_SCRAPER_MODEL", global_default),
-        # Django-side parsers — own resolution
-        ("resume_ingest", "Parses uploaded resume into structured records", "RESUME_INGEST_MODEL", _resume_ingest_default()),
-        ("job_parser", "Extracts JobPost fields from scraped HTML", "JOB_PARSER_MODEL", global_default if os.environ.get("CADDY_DEFAULT_MODEL") else "gpt-4o"),
-        ("hint_generator", "Suggests scrape selectors / tier-0 hints", "HINT_GENERATOR_MODEL", "openai:gpt-4o-mini"),
-        ("description_arbiter", "Picks between two job descriptions when scrapes disagree", "DESCRIPTION_ARBITER_MODEL", "openai:gpt-4o-mini"),
-        # The final gate that decides whether an extracted post is a real
-        # job description. Absent from this registry until 2026-08-23
-        # despite reading COMPLETENESS_REVIEWER_MODEL — the same "reads
-        # its own env var but nobody can see it" gap that hid `answer`,
-        # `cover_letter` and `job_matcher`. It is the only role that can
-        # veto a fabricated post, so its model choice needs to be visible.
-        ("completeness_reviewer", "Final gate: does an extracted post read like a real job posting", "COMPLETENESS_REVIEWER_MODEL", "anthropic:claude-haiku-4-5"),
-        # User-facing prose. These were absent from this registry and pinned to
-        # gpt-4o-mini in their service constructors, so the two roles whose
-        # output a user actually sends were both the cheapest and the only ones
-        # invisible on this page. They resolve through
-        # ai_client.resolve_model_spec and, as of CC-236, honour the provider
-        # prefix — an "anthropic:" model routes through pydantic-ai instead of
-        # the raw OpenAI SDK.
-        ("answer", "Answers an application question from career data", "ANSWER_MODEL", "openai:gpt-5"),
-        ("cover_letter", "Writes a cover letter for a job post", "COVER_LETTER_MODEL", "openai:gpt-5"),
-        # CC-240: matching an application page to a job post is a RESTRAINT
-        # task — the hard part is returning null. It ran on gpt-4o-mini and was
-        # invisible here, and it tied a Block application to a Golden Analytics
-        # post at 0.9 confidence because both were hosted on Rippling.
-        ("job_matcher", "Picks the job post an application page belongs to", "JOB_MATCHER_MODEL", "openai:gpt-5"),
-    ]
+# The role registry moved to job_hunting.lib.ai_client in CC-300. A view is
+# not where a registry lives, and keeping it here meant the only place that
+# knew every role could not be reached by the code that builds the agents.
+from job_hunting.lib.ai_client import (  # noqa: E402
+    agent_roles as _agent_role_specs,
+    global_default_model,
+    global_default_source,
+)
 
 
 @extend_schema(
@@ -102,7 +61,7 @@ def agent_models(request):
     Every row's env var is overridable — a `default` source label just means
     no env value is currently set, so the built-in fallback applies.
     """
-    global_default = os.environ.get("CADDY_DEFAULT_MODEL") or _DEFAULT_MODEL
+    global_default = global_default_model()
     rows = []
     for role, purpose, env_var, default in _agent_role_specs():
         val = os.environ.get(env_var)
@@ -121,9 +80,7 @@ def agent_models(request):
         "data": rows,
         "meta": {
             "global_default": global_default,
-            "global_default_source": (
-                "env" if os.environ.get("CADDY_DEFAULT_MODEL") else "default"
-            ),
+            "global_default_source": global_default_source(),
         },
     })
 

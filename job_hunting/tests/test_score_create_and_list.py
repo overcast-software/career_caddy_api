@@ -11,7 +11,7 @@ Regression tests for the score create and list bugs:
 3. JobPostSerializer.get_related("scores"): linked_relationships must only
    emit score IDs belonging to the requesting user, not all users' scores.
 """
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from django.test import TestCase
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
@@ -99,7 +99,7 @@ class TestScoreCreateStaffInference(TestCase):
                 },
             }
         }
-        with patch("job_hunting.api.views.scores.get_client", return_value=MagicMock()), \
+        with patch("job_hunting.api.views.scores.credential_missing_for_role", return_value=None), \
              patch("job_hunting.api.views.scores.enqueue") as mock_task:
             mock_task.return_value = None
             resp = client.post(
@@ -157,7 +157,7 @@ class TestScoreMultiTenancy(TestCase):
                 },
             }
         }
-        with patch("job_hunting.api.views.scores.get_client", return_value=MagicMock()), \
+        with patch("job_hunting.api.views.scores.credential_missing_for_role", return_value=None), \
              patch("job_hunting.api.views.scores.enqueue") as mock_task:
             mock_task.return_value = None
             return client.post(

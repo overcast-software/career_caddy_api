@@ -198,9 +198,9 @@ class TestAntiInventionPrompt(TestCase):
                 captured.update(kwargs)
 
         with (
-            patch("job_hunting.lib.parsers.job_post_extractor.Agent", _FakeAgent),
+            patch("pydantic_ai.Agent", _FakeAgent),
             patch(
-                "job_hunting.lib.parsers.job_post_extractor.OpenAIResponsesModel"
+                "pydantic_ai.models.openai.OpenAIResponsesModel"
             ) as fake_model,
         ):
             JobPostExtractor()._build_agent_for_model("openai:gpt-4o-mini")

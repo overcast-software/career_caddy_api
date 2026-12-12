@@ -4,11 +4,18 @@ from job_hunting.models import Summary
 from jinja2 import Environment, FileSystemLoader
 from .db_export_service import DbExportService
 from job_hunting.lib.services.prompt_utils import write_prompt_to_file
+from job_hunting.lib.ai_client import agent_for_role
+
+_SYSTEM_PROMPT = "You are a career counselor"
 
 
 class SummaryService:
 
-    def __init__(self, ai_client, job: JobPost, resume: Resume = None, resume_markdown: str = None, user_id: int = None):
+    # `ai_client` is accepted and ignored since CC-300. Four call sites pass a
+    # raw OpenAI client here, and the model now comes from the SUMMARY_MODEL
+    # role instead. The parameter stays so those call sites keep working; they
+    # drop it when their own gates are converted.
+    def __init__(self, ai_client=None, job: JobPost = None, resume: Resume = None, resume_markdown: str = None, user_id: int = None):
         self.job = job
         self.resume = resume
         self._resume_markdown = resume_markdown
@@ -44,21 +51,8 @@ class SummaryService:
             },
         )
 
-        response = self.ai_client.chat.completions.create(
-            model="gpt-5",
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You are a career counselor",
-                },
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
-            # max_tokens=150 not supported with gpt-5
-        )
-        return response.choices[0].message.content.strip()
+        agent = agent_for_role("summary", system_prompt=_SYSTEM_PROMPT)
+        return str(agent.run_sync(prompt).output).strip()
 
     def generate_summary(self, injected_prompt=None) -> Summary:
         user_id = self._user_id or (self.resume.user_id if self.resume else None)

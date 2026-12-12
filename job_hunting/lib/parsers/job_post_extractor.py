@@ -9,12 +9,12 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
-from pydantic_ai.providers.ollama import OllamaProvider
 
 from urllib.parse import urlparse
 
 from django.db.models import Q
 
+from job_hunting.lib.ai_client import build_agent
 from job_hunting.lib.job_post_merge import merge_empty_fields_from_attrs
 from job_hunting.lib.parsers.completeness_reviewer import description_is_refusal
 from job_hunting.lib.scrapers.html_cleaner import clean_html_to_markdown
@@ -399,35 +399,11 @@ class JobPostExtractor:
         scrape-graph's Tier1/2/3 nodes when they need to escalate
         without reusing the cached default agent.
         """
-        if ":" not in model_name:
-            raise ValueError(
-                f"Model spec {model_name!r} must use 'provider:model' form "
-                "(e.g. 'openai:gpt-4o', 'anthropic:claude-haiku-4-5'). "
-                "Set JOB_PARSER_MODEL or CADDY_DEFAULT_MODEL accordingly."
-            )
-        provider, bare_name = model_name.split(":", 1)
-        if provider == "ollama":
-            model = OpenAIChatModel(
-                model_name=bare_name,
-                provider=OllamaProvider(
-                    base_url=os.environ.get("OLLAMA_API_BASE", "http://localhost:11434/v1")
-                ),
-            )
-        elif provider == "anthropic":
-            # Lazy import — keeps the anthropic SDK optional for installs
-            # that only configure OpenAI/Ollama.
-            from pydantic_ai.models.anthropic import AnthropicModel
-
-            model = AnthropicModel(bare_name)
-        elif provider == "openai":
-            model = OpenAIResponsesModel(bare_name)
-        else:
-            raise ValueError(
-                f"Unknown provider {provider!r} in model spec {model_name!r}. "
-                "Supported: 'openai', 'anthropic', 'ollama'."
-            )
-        return Agent(
-            model,
+        return build_agent(
+            "JOB_PARSER_MODEL",
+            _DEFAULT_PARSER_MODEL,
+            model_spec=model_name,
+            require_prefix=True,
             output_type=ParsedJobData,
             system_prompt=_EXTRACTOR_SYSTEM_PROMPT,
         )
