@@ -32,11 +32,13 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from job_hunting.lib.ai_client import build_agent
+from job_hunting.lib.ai_client import agent_for_role, model_spec_for_role
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "anthropic:claude-haiku-4-5"
+# The default lives in the role registry (lib/ai_client.agent_roles).
+# It was a literal here until CC-300, which meant two files had to be
+# bumped together and a test existed only to notice when they were not.
 
 _SYSTEM_PROMPT = """\
 You are a final-gate quality judge for a job-hunt management tool. You
@@ -90,11 +92,7 @@ def _enabled() -> bool:
 
 class CompletenessReviewer:
     def __init__(self, model: Optional[str] = None):
-        self._model_spec = (
-            model
-            or os.environ.get("COMPLETENESS_REVIEWER_MODEL")
-            or _DEFAULT_MODEL
-        )
+        self._model_spec = model or model_spec_for_role("completeness_reviewer")
 
     @property
     def model_spec(self) -> str:
@@ -120,9 +118,8 @@ class CompletenessReviewer:
 
     def _call_llm(self, **kwargs) -> ReviewDecision:
 
-        agent = build_agent(
-            "COMPLETENESS_REVIEWER_MODEL",
-            _DEFAULT_MODEL,
+        agent = agent_for_role(
+            "completeness_reviewer",
             model_spec=self._model_spec,
             require_prefix=True,
             output_type=ReviewDecision,

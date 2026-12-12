@@ -1,4 +1,6 @@
 import os
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Optional
 
 # Module-level cache
 _API_KEY = None
@@ -29,18 +31,104 @@ def get_api_key(required=False):
     return _API_KEY
 
 
-# The providers this api can actually build a client for. Mirrors the
-# dispatch in job_post_extractor._build_agent_for_model, job_matcher,
-# description_arbiter and completeness_reviewer — a provider absent here has
-# no code path and must fail at config time, not on the first generation.
-SUPPORTED_PROVIDERS = ("openai", "anthropic", "ollama")
+# ---------------------------------------------------------------------------
+# The provider registry.
+#
+# A provider is DATA, not a branch. Adding one is a `register_provider` call
+# and nothing else — no edit to this module's logic, no new `elif`, no second
+# place to keep in sync. That is the difference between a factory with a
+# switch in it and an interface you can extend from outside, and it is the
+# whole point of CC-300's second pass.
+#
+# Each provider owns three facts and nothing more:
+#   name            the prefix a model spec uses, as in "anthropic:..."
+#   credential_env  the env var holding its key, or None when it needs none
+#   factory         bare model name -> a pydantic-ai model object
+#
+# The factory imports its SDK lazily, so a provider whose extra is not
+# installed costs nothing until something actually selects it.
+# ---------------------------------------------------------------------------
 
-# Env var holding each provider's credential. `ollama` is local and needs
-# none, so it has no entry.
-_PROVIDER_KEY_ENV = {
-    "openai": "OPENAI_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-}
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    credential_env: Optional[str]
+    factory: Callable[[str], Any]
+
+
+_PROVIDERS: Dict[str, Provider] = {}
+
+
+def register_provider(provider: Provider) -> None:
+    """Make a provider selectable. Safe to call from anywhere, at import time."""
+    _PROVIDERS[provider.name] = provider
+
+
+def supported_providers() -> tuple:
+    """Every provider currently registered, in a stable order."""
+    return tuple(sorted(_PROVIDERS))
+
+
+def get_provider(name: str) -> Provider:
+    try:
+        return _PROVIDERS[name]
+    except KeyError:
+        raise ValueError(
+            f"Unknown provider {name!r}. Supported: "
+            f"{', '.join(supported_providers())}."
+        ) from None
+
+
+def _openai_model(bare_name):
+    from pydantic_ai.models.openai import OpenAIResponsesModel
+
+    return OpenAIResponsesModel(bare_name)
+
+
+def _anthropic_model(bare_name):
+    from pydantic_ai.models.anthropic import AnthropicModel
+
+    return AnthropicModel(bare_name)
+
+
+def _ollama_model(bare_name):
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.ollama import OllamaProvider
+
+    return OpenAIChatModel(
+        model_name=bare_name,
+        provider=OllamaProvider(
+            base_url=os.environ.get(
+                "OLLAMA_API_BASE", "http://localhost:11434/v1"
+            )
+        ),
+    )
+
+
+register_provider(Provider("openai", "OPENAI_API_KEY", _openai_model))
+register_provider(Provider("anthropic", "ANTHROPIC_API_KEY", _anthropic_model))
+# Local. No credential, which is why credential_env is None rather than "".
+register_provider(Provider("ollama", None, _ollama_model))
+
+# MEASURED 2026-12-12 against the installed pydantic-ai: these model classes
+# are ALREADY in the image, shipped by the pydantic-ai-slim extras in
+# uv.lock. Each is one register_provider call away from being selectable.
+# They are left unregistered because nobody has verified which env var each
+# one reads, and a wrong credential_env produces a confidently wrong "set
+# X" message. Verify the env var, then add the line.
+#
+#   bedrock      BedrockConverseModel   (AWS credentials, likely no single env)
+#   cerebras     CerebrasModel
+#   cohere       CohereModel
+#   google       GoogleModel
+#   groq         GroqModel
+#   huggingface  HuggingFaceModel
+#   openrouter   OpenRouterModel
+#   xai          XaiModel
+#
+# `mistral` is listed as an extra in uv.lock but its module does not import
+# in this environment, so it is NOT one line away. Checked, not assumed.
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +181,21 @@ def agent_roles():
         ("job_matcher", "Picks the job post an application page belongs to", "JOB_MATCHER_MODEL", "openai:gpt-5"),
         ("job_scorer", "Scores how well a job post matches the user's profile", "SCORE_MODEL", "openai:gpt-5"),
     ]
+
+
+# NOTE 2026-12-12 on the five "openai:gpt-5" rows below. A probe of the live
+# OpenAI API with the project's own key that day returned
+# 404 "The model `gpt-5` has been deprecated" — gpt-5 is not currently an
+# option on this account. The default stays gpt-5 by decision: it states what
+# these roles are meant to run on, and turning the option back on is an
+# account change rather than a code change.
+#
+# What that costs, so nobody rediscovers it: a role left on this default
+# fails at call time with a 404 naming the model, not with anything about
+# configuration. Point the role at a model the account serves — any provider
+# — and it works. An Anthropic model chosen to match the role's intent is a
+# valid substitute; that choice is config, which is the whole point of the
+# registry.
 
 
 def role_spec(role):
@@ -164,10 +267,10 @@ def split_model_spec(spec, source="model", require_prefix=False):
         return "openai", spec
     provider, bare = spec.split(":", 1)
     provider, bare = provider.strip().lower(), bare.strip()
-    if provider not in SUPPORTED_PROVIDERS:
+    if provider not in _PROVIDERS:
         raise ValueError(
             f"Unknown provider {provider!r} in {source}={spec!r}. "
-            f"Supported: {', '.join(SUPPORTED_PROVIDERS)}."
+            f"Supported: {', '.join(supported_providers())}."
         )
     if not bare:
         raise ValueError(f"{source}={spec!r} names provider {provider!r} with no model.")
@@ -210,40 +313,13 @@ def resolve_model(env_var, default):
 def model_for(provider, bare_name):
     """Build the pydantic-ai model object for one provider.
 
-    THE ONLY PLACE IN THIS CODEBASE THAT NAMES A PROVIDER SDK. Before CC-300
-    there were eight copies of this dispatch — ai_client, the extractor, the
-    arbiter, the completeness reviewer, the job matcher, resume ingest, the
-    scorer, and the raw OpenAI client below. They disagreed about which
-    providers existed and about what a missing prefix meant, so "point the
-    api at Anthropic" was five different edits with five different answers.
-
-    Add a provider here, add it to SUPPORTED_PROVIDERS, and every role can
-    use it. Nowhere else should import a model class.
+    A lookup, deliberately. Before CC-300 eight places carried an if/elif
+    ladder over provider names; the first pass collapsed them to one ladder,
+    which was still a closed set — extending it meant editing it. Now the set
+    lives in `_PROVIDERS` and this function has no opinion about which
+    providers exist.
     """
-    from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
-    from pydantic_ai.providers.ollama import OllamaProvider
-
-    if provider == "ollama":
-        return OpenAIChatModel(
-            model_name=bare_name,
-            provider=OllamaProvider(
-                base_url=os.environ.get(
-                    "OLLAMA_API_BASE", "http://localhost:11434/v1"
-                )
-            ),
-        )
-    if provider == "anthropic":
-        # Lazy — keeps the anthropic SDK optional for installs that only
-        # configure OpenAI or Ollama.
-        from pydantic_ai.models.anthropic import AnthropicModel
-
-        return AnthropicModel(bare_name)
-    if provider == "openai":
-        return OpenAIResponsesModel(bare_name)
-    raise ValueError(
-        f"Unknown provider {provider!r}. Supported: "
-        f"{', '.join(SUPPORTED_PROVIDERS)}."
-    )
+    return get_provider(provider).factory(bare_name)
 
 
 def build_agent(
@@ -333,10 +409,12 @@ def provider_credential_missing(env_var, default):
     """
     provider, _ = resolve_model_spec(env_var, default)
     if provider == "openai":
+        # Kept distinct because the three prose services still build a raw
+        # OpenAI client, and this must stay true to whether THAT succeeds.
         if get_client(required=False) is None:
             return "AI client not configured. Set OPENAI_API_KEY."
         return None
-    key_env = _PROVIDER_KEY_ENV.get(provider)
+    key_env = get_provider(provider).credential_env
     if key_env and not _normalize_key(os.environ.get(key_env)):
         return f"AI client not configured. Set {key_env}."
     return None

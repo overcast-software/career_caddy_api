@@ -61,16 +61,30 @@ class JobMatcherRoleRegistrationTests(TestCase):
         self.assertTrue(purpose.strip(), "the row needs a human-readable purpose")
         self.assertTrue(default, "the row needs a concrete default")
 
-    def test_registry_default_matches_the_matcher_module_default(self):
-        """The advertised default must be the one JobMatcher actually falls back to.
+    def test_matcher_falls_back_to_the_registry_default(self):
+        """The advertised default must be the one JobMatcher actually uses.
 
-        These are two separate literals in two files on purpose (the view layer
-        does not import the parser package). This test is what keeps them
-        honest — bump one without the other and it fails here rather than
-        misreporting on the admin page.
+        This used to compare two literals in two files, because the registry
+        lived in the view layer and the parser package could not import it.
+        CC-300 moved the registry into lib/ai_client, which the parser package
+        already imports, so JobMatcher reads the row instead of carrying its
+        own copy. The drift this test was written to catch is now structurally
+        impossible; what it checks is that the wiring is still in place.
         """
         _, _, _, registry_default = _spec("job_matcher")
-        self.assertEqual(registry_default, job_matcher._DEFAULT_MODEL)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(job_matcher.JobMatcher().model_spec, registry_default)
+
+    def test_caddy_default_model_reaches_the_matcher(self):
+        """Before CC-300 JobMatcher read its env var then its own literal,
+        skipping CADDY_DEFAULT_MODEL entirely — so the one setting that is
+        supposed to move the whole api did not move this role."""
+        with mock.patch.dict(
+            os.environ, {"CADDY_DEFAULT_MODEL": "anthropic:claude-haiku-4-5"}, clear=True
+        ):
+            self.assertEqual(
+                job_matcher.JobMatcher().model_spec, "anthropic:claude-haiku-4-5"
+            )
 
     def test_job_matcher_is_off_the_cheap_global_default(self):
         """Deliberately asserts *inequality*, not a specific model id.
@@ -82,7 +96,6 @@ class JobMatcherRoleRegistrationTests(TestCase):
         """
         _, _, _, registry_default = _spec("job_matcher")
         self.assertNotEqual(registry_default, ai_client.GLOBAL_DEFAULT_MODEL)
-        self.assertNotEqual(job_matcher._DEFAULT_MODEL, ai_client.GLOBAL_DEFAULT_MODEL)
 
 
 class AgentModelsSurfaceTests(TestCase):
@@ -115,7 +128,8 @@ class AgentModelsSurfaceTests(TestCase):
 
         self.assertIsNotNone(row, "job_matcher must be visible on the AI-roles page")
         self.assertEqual(row["env_var"], "JOB_MATCHER_MODEL")
-        self.assertEqual(row["resolved"], job_matcher._DEFAULT_MODEL)
+        _, _, _, registry_default = _spec("job_matcher")
+        self.assertEqual(row["resolved"], registry_default)
         self.assertEqual(row["source"], "default")
 
     def test_env_override_wins_on_the_surface(self):
@@ -138,9 +152,12 @@ class JobMatcherModelResolutionTests(TestCase):
             matcher = job_matcher.JobMatcher(model="anthropic:claude-haiku-4-5")
         self.assertEqual(matcher.model_spec, "anthropic:claude-haiku-4-5")
 
-    def test_falls_back_to_the_module_default(self):
-        with mock.patch.dict(os.environ):
-            os.environ.pop("JOB_MATCHER_MODEL", None)
+    def test_falls_back_to_the_registry_default(self):
+        """With no env var of its own and no global default, the matcher gets
+        the model its registry row advertises. The module no longer carries a
+        second copy of that literal — see CC-300."""
+        _, _, _, registry_default = _spec("job_matcher")
+        with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(
-                job_matcher.JobMatcher().model_spec, job_matcher._DEFAULT_MODEL
+                job_matcher.JobMatcher().model_spec, registry_default
             )

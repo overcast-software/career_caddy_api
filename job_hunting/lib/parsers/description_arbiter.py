@@ -23,11 +23,13 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from job_hunting.lib.ai_client import build_agent
+from job_hunting.lib.ai_client import agent_for_role, model_spec_for_role
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "openai:gpt-4o-mini"
+# The default lives in the role registry (lib/ai_client.agent_roles).
+# It was a literal here until CC-300, which meant two files had to be
+# bumped together and a test existed only to notice when they were not.
 
 _SYSTEM_PROMPT = """\
 You are a job-description quality judge. You will be shown two versions of a
@@ -94,11 +96,7 @@ class ArbitrationDecision(BaseModel):
 
 class DescriptionArbiter:
     def __init__(self, model: Optional[str] = None):
-        self._model_spec = (
-            model
-            or os.environ.get("DESCRIPTION_ARBITER_MODEL")
-            or _DEFAULT_MODEL
-        )
+        self._model_spec = model or model_spec_for_role("description_arbiter")
 
     @property
     def model_spec(self) -> str:
@@ -159,9 +157,8 @@ class DescriptionArbiter:
 
     def _call_llm(self, **kwargs) -> ArbitrationDecision:
 
-        agent = build_agent(
-            "DESCRIPTION_ARBITER_MODEL",
-            _DEFAULT_MODEL,
+        agent = agent_for_role(
+            "description_arbiter",
             model_spec=self._model_spec,
             require_prefix=True,
             output_type=ArbitrationDecision,

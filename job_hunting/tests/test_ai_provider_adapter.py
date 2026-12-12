@@ -25,20 +25,7 @@ from job_hunting.lib.pricing import MODEL_PRICING
 
 ANTHROPIC_SPEC = "anthropic:claude-haiku-4-5"
 
-# Roles whose model is pinned in the registry rather than following
-# CADDY_DEFAULT_MODEL. Each one is a deliberate choice, so each is named here
-# rather than inferred — adding a role to this set should take an argument.
-PINNED_ROLES = {
-    "chat_smart",
-    "hint_generator",
-    "description_arbiter",
-    "completeness_reviewer",
-    "answer",
-    "cover_letter",
-    "summary",
-    "job_matcher",
-    "job_scorer",
-}
+
 
 
 class RegistryTests(TestCase):
@@ -50,7 +37,7 @@ class RegistryTests(TestCase):
                 provider, bare = ai_client.split_model_spec(spec, source=env_var)
                 self.assertIn(
                     provider,
-                    ai_client.SUPPORTED_PROVIDERS,
+                    ai_client.supported_providers(),
                     f"role {role} resolves to unsupported provider {provider}",
                 )
                 self.assertTrue(bare, f"role {role} resolved to an empty model name")
@@ -64,12 +51,18 @@ class RegistryTests(TestCase):
             ai_client.role_spec("nope")
         self.assertIn("job_parser", str(ctx.exception))
 
-    def test_caddy_default_model_moves_the_unpinned_roles(self):
+    def test_caddy_default_model_moves_every_role(self):
+        """One setting points the whole api at one provider. No exceptions.
+
+        An earlier version of this test carried a PINNED_ROLES skip list,
+        which made it look stricter than it was — a role's registry default
+        only applies when CADDY_DEFAULT_MODEL is unset, so every row follows
+        it and nothing needed skipping. Asserting all of them is the real
+        guarantee.
+        """
         env = {"CADDY_DEFAULT_MODEL": ANTHROPIC_SPEC}
         with mock.patch.dict(os.environ, env, clear=True):
             for role, _p, _e, _d in ai_client.agent_roles():
-                if role in PINNED_ROLES:
-                    continue
                 self.assertEqual(
                     ai_client.model_spec_for_role(role),
                     ANTHROPIC_SPEC,
@@ -190,8 +183,11 @@ class PricingCoverageTests(TestCase):
     """
 
     # Models a role defaults to today that have no row in MODEL_PRICING.
-    # Every entry here is spend the AI-usage report is currently missing.
-    # Shrink this set by adding the real rate card; do not grow it.
+    # Every entry here is spend the AI-usage report would silently miss.
+    #
+    # openai:gpt-5 is the declared default for five roles and has no rate-card
+    # row, so any usage on it reports as zero cost. Filling that in needs the
+    # real published prices. Shrink this set by adding the row; do not grow it.
     KNOWN_PRICING_GAPS = {"openai:gpt-5"}
 
     def test_pricing_gaps_are_exactly_the_known_ones(self):
@@ -207,3 +203,69 @@ class PricingCoverageTests(TestCase):
             "a role's default model changed its pricing coverage — add a row "
             "to lib/pricing.py, or update KNOWN_PRICING_GAPS and say why",
         )
+
+
+class ProviderRegistryTests(TestCase):
+    """The registry is the interface. Extending it must not mean editing it.
+
+    These are the tests that distinguish "one factory with a switch in it"
+    from "a seam another provider can be plugged into". If someone replaces
+    the registry with an if/elif ladder again, the first test here fails.
+    """
+
+    def setUp(self):
+        self._saved = dict(ai_client._PROVIDERS)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        ai_client._PROVIDERS.clear()
+        ai_client._PROVIDERS.update(self._saved)
+
+    def test_a_new_provider_needs_no_change_to_ai_client(self):
+        """Register a provider this module has never heard of, then drive a
+        real role through it end to end. Nothing in ai_client is edited."""
+        built = {}
+
+        def fake_factory(bare_name):
+            built["name"] = bare_name
+            return object()
+
+        ai_client.register_provider(
+            ai_client.Provider("acme", "ACME_API_KEY", fake_factory)
+        )
+
+        self.assertIn("acme", ai_client.supported_providers())
+
+        env = {"JOB_PARSER_MODEL": "acme:rocket-1", "ACME_API_KEY": "k"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch(
+            "pydantic_ai.Agent"
+        ):
+            ai_client.agent_for_role("job_parser")
+
+        self.assertEqual(built["name"], "rocket-1")
+
+    def test_a_new_providers_credential_is_named_in_the_error(self):
+        ai_client.register_provider(
+            ai_client.Provider("acme", "ACME_API_KEY", lambda n: object())
+        )
+        env = {"JOB_PARSER_MODEL": "acme:rocket-1"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            msg = ai_client.credential_missing_for_role("job_parser")
+        self.assertIn("ACME_API_KEY", msg)
+
+    def test_a_local_provider_needs_no_credential(self):
+        ai_client.register_provider(
+            ai_client.Provider("onprem", None, lambda n: object())
+        )
+        env = {"JOB_PARSER_MODEL": "onprem:llama"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(ai_client.credential_missing_for_role("job_parser"))
+
+    def test_the_three_shipped_providers_are_registered(self):
+        for name in ("openai", "anthropic", "ollama"):
+            self.assertIn(name, ai_client.supported_providers())
+
+    def test_get_provider_names_the_known_ones_when_it_fails(self):
+        with self.assertRaises(ValueError) as ctx:
+            ai_client.get_provider("nope")
+        self.assertIn("anthropic", str(ctx.exception))
