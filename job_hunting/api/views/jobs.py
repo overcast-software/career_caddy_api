@@ -52,7 +52,7 @@ from ..serializers import (
     compute_duplicate_candidates,
 )
 from job_hunting.api.permissions import IsGuestReadOnly
-from job_hunting.lib.ai_client import get_client
+from job_hunting.lib.ai_client import credential_missing_for_role
 from job_hunting.lib.cloud_tasks import enqueue
 from job_hunting.lib.job_post_merge import merge_empty_fields_from_attrs
 from job_hunting.lib.services.summary_service import SummaryService
@@ -2099,20 +2099,14 @@ class JobPostViewSet(BaseViewSet):
                 )
                 summary.save()
             else:
-                client = get_client(required=False)
-                if client is None:
+                missing = credential_missing_for_role("summary")
+                if missing:
                     return Response(
-                        {
-                            "errors": [
-                                {
-                                    "detail": "AI client not configured. Set OPENAI_API_KEY."
-                                }
-                            ]
-                        },
+                        {"errors": [{"detail": missing}]},
                         status=503,
                     )
 
-                summary_service = SummaryService(client, job=obj, resume=resume)
+                summary_service = SummaryService(job=obj, resume=resume)
                 summary = summary_service.generate_summary()
 
             ResumeSummary.objects.filter(resume_id=resume.id).update(active=False)

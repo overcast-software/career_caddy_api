@@ -32,6 +32,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from job_hunting.lib.ai_client import build_agent
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MODEL = "anthropic:claude-haiku-4-5"
@@ -117,32 +119,15 @@ class CompletenessReviewer:
         )
 
     def _call_llm(self, **kwargs) -> ReviewDecision:
-        from pydantic_ai import Agent
-        from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
-        from pydantic_ai.providers.ollama import OllamaProvider
 
-        spec = self._model_spec
-        if ":" not in spec:
-            raise ValueError(
-                f"COMPLETENESS_REVIEWER_MODEL {spec!r} must use 'provider:model' form."
-            )
-        provider, bare = spec.split(":", 1)
-        if provider == "ollama":
-            model = OpenAIChatModel(
-                model_name=bare,
-                provider=OllamaProvider(
-                    base_url=os.environ.get("OLLAMA_API_BASE", "http://localhost:11434/v1")
-                ),
-            )
-        elif provider == "anthropic":
-            from pydantic_ai.models.anthropic import AnthropicModel
-            model = AnthropicModel(bare)
-        elif provider == "openai":
-            model = OpenAIResponsesModel(bare)
-        else:
-            raise ValueError(f"Unknown provider {provider!r} in reviewer model spec.")
-
-        agent = Agent(model, output_type=ReviewDecision, system_prompt=_SYSTEM_PROMPT)
+        agent = build_agent(
+            "COMPLETENESS_REVIEWER_MODEL",
+            _DEFAULT_MODEL,
+            model_spec=self._model_spec,
+            require_prefix=True,
+            output_type=ReviewDecision,
+            system_prompt=_SYSTEM_PROMPT,
+        )
         prompt = _USER_TEMPLATE.format(
             title=kwargs["title"],
             company_name=kwargs["company_name"],

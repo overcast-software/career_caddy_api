@@ -1,9 +1,8 @@
-import os
 from typing import Union
 from jinja2 import Environment, FileSystemLoader
 from pydantic_ai import Agent
-from pydantic_ai.models.openai import OpenAIResponsesModel, OpenAIChatModel
-from pydantic_ai.providers.ollama import OllamaProvider
+
+from job_hunting.lib.ai_client import agent_for_role
 from .schemas import JobMatchRequest, JobMatchResponse
 from job_hunting.lib.services.prompt_utils import write_prompt_to_file
 
@@ -15,25 +14,18 @@ class JobScorer:
         self.env = Environment(loader=FileSystemLoader("templates"), autoescape=False)  # nosec B701 - text/LLM prompt templates, not HTML
 
     def get_agent(self) -> Agent:
+        """The scoring agent, on whichever provider SCORE_MODEL names.
+
+        Before CC-300 this hardcoded `OpenAIResponsesModel("gpt-5")` with a
+        silent Ollama fallback, read no env var, and had no row in the role
+        registry — so scoring was the one feature a model setting could not
+        reach. The default below is the model it used to hardcode, so this
+        change moves no behaviour on its own.
+        """
         if self.agent:
             return self.agent
-        # Prefer OpenAI if OPENAI_API_KEY is set; otherwise fall back to local Ollama.
-        try:
-            if os.getenv("OPENAI_API_KEY"):
-                openai_model = OpenAIResponsesModel("gpt-5")
-                self.agent = Agent(openai_model, output_type=JobMatchResponse)
-                return self.agent
-        except Exception:
-            # Fall back to Ollama if OpenAI model initialization fails for any reason
-            pass
-
-        ollama_model = OpenAIChatModel(
-            model_name="qwen3-coder",
-            provider=OllamaProvider(base_url="http://localhost:11434/v1"),
-        )
-        self.agent = Agent(ollama_model, output_type=JobMatchResponse)
+        self.agent = agent_for_role("job_scorer", output_type=JobMatchResponse)
         return self.agent
-
 
     def score_job_match(
         self, job_description: Union[str, JobMatchRequest], resume: str = None, injected_prompt: str = None

@@ -70,11 +70,11 @@ class TestModelResolution(TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch(
-                "job_hunting.lib.parsers.job_post_extractor.OpenAIResponsesModel",
+                "pydantic_ai.models.openai.OpenAIResponsesModel",
                 _FakeModel,
             ),
             patch(
-                "job_hunting.lib.parsers.job_post_extractor.Agent", _FakeAgent
+                "pydantic_ai.Agent", _FakeAgent
             ),
         ):
             extractor.get_agent()
@@ -109,11 +109,11 @@ class TestModelResolution(TestCase):
                 "pydantic_ai.models.anthropic.AnthropicModel", _FakeAnthropicModel
             ),
             patch(
-                "job_hunting.lib.parsers.job_post_extractor.OpenAIResponsesModel",
+                "pydantic_ai.models.openai.OpenAIResponsesModel",
                 _FakeOpenAIResponsesModel,
             ),
             patch(
-                "job_hunting.lib.parsers.job_post_extractor.Agent", _FakeAgent
+                "pydantic_ai.Agent", _FakeAgent
             ),
         ):
             extractor._build_agent_for_model("anthropic:claude-haiku-4-5")

@@ -2,7 +2,6 @@ from pydantic import BaseModel, field_validator, model_validator
 
 from typing import Optional
 from pydantic import Field
-from pydantic_ai import Agent
 
 import calendar
 import json
@@ -12,8 +11,6 @@ import os
 import tempfile
 from job_hunting.lib.parsers.docx_parser import DocxParser
 from datetime import date
-from pydantic_ai.models.openai import OpenAIChatModel, OpenAIModel
-from pydantic_ai.providers.ollama import OllamaProvider
 from job_hunting.models import Experience
 from job_hunting.models import ExperienceDescription
 from job_hunting.models import Education
@@ -29,6 +26,8 @@ from job_hunting.models import ResumeSkill
 from job_hunting.models import ResumeSummary
 from job_hunting.models import Skill
 from job_hunting.models import Description, Summary, Company
+
+from job_hunting.lib.ai_client import agent_for_role, build_agent
 
 logger = logging.getLogger(__name__)
 
@@ -687,49 +686,26 @@ class IngestResume:
         return self.db_resume
 
     def get_agent(self):
+        """The resume-parsing agent, on whichever provider RESUME_INGEST_MODEL names.
+
+        Before CC-300 this chose a provider by asking which API key happened
+        to be set, preferring Anthropic, with the model ids hardcoded in the
+        branches. That meant adding an ANTHROPIC_API_KEY to a deployment
+        silently moved resume parsing to a different model, and nothing
+        recorded that it had moved. The role now resolves like every other
+        role, and its registry default is the model this code used when
+        OPENAI_API_KEY was set, so an OpenAI deployment sees no change.
+        """
         if self.agent:
             return self.agent
 
-        model_spec = os.getenv("RESUME_INGEST_MODEL", "").strip()
-        system_prompt = build_extraction_prompt(self._resolve_profession())
-
-        # Explicit model override: "provider:model_name"
-        if model_spec:
-            return self._agent_from_spec(model_spec, system_prompt=system_prompt)
-
-        # Default: Anthropic > OpenAI > Ollama
-        if os.getenv("ANTHROPIC_API_KEY"):
-            from pydantic_ai.models.anthropic import AnthropicModel
-            model = AnthropicModel("claude-sonnet-4-6")
-            return Agent(
-                model, output_type=ParsedResume, system_prompt=system_prompt
-            )
-
-        if os.getenv("OPENAI_API_KEY"):
-            try:
-                # gpt-4o (not gpt-5) — gpt-5 access is gated on some
-                # OpenAI tiers and silently 400s with model_not_found.
-                # Override via RESUME_INGEST_MODEL=openai:gpt-5 if the
-                # account has access.
-                model = OpenAIModel("gpt-4o")
-                return Agent(
-                    model,
-                    output_type=ParsedResume,
-                    system_prompt=system_prompt,
-                )
-            except Exception:
-                pass
-
-        ollama_base = os.getenv("OLLAMA_API_BASE", "http://localhost:11434/v1")
-        ollama_model = OpenAIChatModel(
-            model_name="qwen3-coder",
-            provider=OllamaProvider(base_url=ollama_base),
-        )
-        return Agent(
-            ollama_model,
+        self.agent = agent_for_role(
+            "resume_ingest",
             output_type=ParsedResume,
-            system_prompt=system_prompt,
+            system_prompt=build_extraction_prompt(self._resolve_profession()),
+            require_prefix=True,
         )
+        return self.agent
 
     def _resolve_profession(self) -> Optional[str]:
         """The frontend writes the user-picked archetype to
@@ -815,47 +791,21 @@ class IngestResume:
             logger.exception("Failed to record resume_importer usage")
 
     def _agent_from_spec(self, spec: str, system_prompt: Optional[str] = None):
-        """Parse 'provider:model_name' and return an Agent.
+        """An Agent for an explicitly-named 'provider:model' spec.
 
-        Bare names (no ':') raise ValueError — RESUME_INGEST_MODEL must
-        spell out the provider so the wrong-client misroute that bit
-        the scrape graph (Tier2 'anthropic:claude-haiku-4-5' going to
-        OpenAI's HTTP client, 2026-04-30) cannot recur here.
+        Bare names raise — RESUME_INGEST_MODEL must spell out the provider so
+        the wrong-client misroute that bit the scrape graph (Tier2
+        'anthropic:claude-haiku-4-5' going to OpenAI's HTTP client,
+        2026-04-30) cannot recur here.
         """
-        if ":" not in spec:
-            raise ValueError(
-                f"RESUME_INGEST_MODEL {spec!r} must use 'provider:model' "
-                "form (e.g. 'openai:gpt-4o', 'anthropic:claude-sonnet-4-6')."
-            )
-        provider, model_name = spec.split(":", 1)
-        prompt = system_prompt or _BASE_EXTRACTION_PROMPT
-
-        if provider == "anthropic":
-            from pydantic_ai.models.anthropic import AnthropicModel
-            return Agent(
-                AnthropicModel(model_name),
-                output_type=ParsedResume,
-                system_prompt=prompt,
-            )
-        elif provider == "openai":
-            return Agent(
-                OpenAIModel(model_name),
-                output_type=ParsedResume,
-                system_prompt=prompt,
-            )
-        elif provider == "ollama":
-            ollama_base = os.getenv("OLLAMA_API_BASE", "http://localhost:11434/v1")
-            model = OpenAIChatModel(
-                model_name=model_name,
-                provider=OllamaProvider(base_url=ollama_base),
-            )
-            return Agent(
-                model,
-                output_type=ParsedResume,
-                system_prompt=prompt,
-            )
-        else:
-            raise ValueError(f"Unknown provider: {provider}")
+        return build_agent(
+            "RESUME_INGEST_MODEL",
+            spec,
+            model_spec=spec,
+            require_prefix=True,
+            output_type=ParsedResume,
+            system_prompt=system_prompt or _BASE_EXTRACTION_PROMPT,
+        )
 
     def parse_date(self, value: Optional[str]) -> Optional[date]:
         """

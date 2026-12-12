@@ -38,7 +38,7 @@ from ..serializers import (
 )
 from job_hunting.lib.cloud_tasks import enqueue
 
-from job_hunting.lib.ai_client import get_client
+from job_hunting.lib.ai_client import credential_missing_for_role
 from job_hunting.lib.services.summary_service import SummaryService
 from job_hunting.models import (
     Summary,
@@ -1077,20 +1077,14 @@ class ResumeViewSet(BaseViewSet):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                client = get_client(required=False)
-                if client is None:
+                missing = credential_missing_for_role("summary")
+                if missing:
                     return Response(
-                        {
-                            "errors": [
-                                {
-                                    "detail": "AI client not configured. Set OPENAI_API_KEY."
-                                }
-                            ]
-                        },
+                        {"errors": [{"detail": missing}]},
                         status=503,
                     )
 
-                summary_service = SummaryService(client, job=job_post, resume=obj)
+                summary_service = SummaryService(job=job_post, resume=obj)
                 summary = summary_service.generate_summary()
 
             ResumeSummary.objects.filter(resume_id=obj.id).update(active=False)

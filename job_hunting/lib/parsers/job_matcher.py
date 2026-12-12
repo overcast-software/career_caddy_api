@@ -35,6 +35,8 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
+from job_hunting.lib.ai_client import build_agent
+
 logger = logging.getLogger(__name__)
 
 # CC-240: was openai:gpt-4o-mini. This task is mostly RESTRAINT — knowing when
@@ -239,39 +241,17 @@ class JobMatcher:
         )
 
     def _call_llm(self, **kwargs) -> MatchDecision:
-        from pydantic_ai import Agent, ModelRetry
-        from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
-        from pydantic_ai.providers.ollama import OllamaProvider
-
-        spec = self._model_spec
-        if ":" not in spec:
-            raise ValueError(
-                f"JOB_MATCHER_MODEL {spec!r} must use 'provider:model' form."
-            )
-        provider, bare = spec.split(":", 1)
-        if provider == "ollama":
-            model = OpenAIChatModel(
-                model_name=bare,
-                provider=OllamaProvider(
-                    base_url=os.environ.get(
-                        "OLLAMA_API_BASE", "http://localhost:11434/v1"
-                    )
-                ),
-            )
-        elif provider == "anthropic":
-            from pydantic_ai.models.anthropic import AnthropicModel
-            model = AnthropicModel(bare)
-        elif provider == "openai":
-            model = OpenAIResponsesModel(bare)
-        else:
-            raise ValueError(f"Unknown provider {provider!r} in matcher model spec.")
+        from pydantic_ai import ModelRetry
 
         # CC-240: one retry, spent only on a self-contradiction. The original
         # "no retries" rule was a cost guardrail; a retry that fires solely
         # when the model picks a company it just told us the page is NOT for
         # is the cheapest possible place to spend a second call.
-        agent = Agent(
-            model,
+        agent = build_agent(
+            "JOB_MATCHER_MODEL",
+            _DEFAULT_MODEL,
+            model_spec=self._model_spec,
+            require_prefix=True,
             output_type=MatchDecision,
             system_prompt=_SYSTEM_PROMPT,
             retries=1,
