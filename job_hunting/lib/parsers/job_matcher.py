@@ -29,13 +29,12 @@ the admin surface reports what actually resolves. Change one, change both —
 from __future__ import annotations
 
 import logging
-import os
 import re
 from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
-from job_hunting.lib.ai_client import build_agent
+from job_hunting.lib.ai_client import agent_for_role, model_spec_for_role
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +43,9 @@ logger = logging.getLogger(__name__)
 # 2026-08-12 the matcher tied a Block application to a Golden Analytics job
 # post at 0.9 confidence, its own rationale admitting a different company and a
 # different title, justified by "hosted on the same platform link".
-_DEFAULT_MODEL = "openai:gpt-5"
+# The default lives in the role registry (lib/ai_client.agent_roles).
+# It was a literal here until CC-300, which meant two files had to be
+# bumped together and a test existed only to notice when they were not.
 
 # A pick this weak is worse than no pick — the result is shown to the user as a
 # finding, and a wrong one is tracked against the wrong job and feeds the wrong
@@ -164,11 +165,7 @@ class CandidatePost(BaseModel):
 
 class JobMatcher:
     def __init__(self, model: Optional[str] = None):
-        self._model_spec = (
-            model
-            or os.environ.get("JOB_MATCHER_MODEL")
-            or _DEFAULT_MODEL
-        )
+        self._model_spec = model or model_spec_for_role("job_matcher")
 
     @property
     def model_spec(self) -> str:
@@ -247,9 +244,8 @@ class JobMatcher:
         # "no retries" rule was a cost guardrail; a retry that fires solely
         # when the model picks a company it just told us the page is NOT for
         # is the cheapest possible place to spend a second call.
-        agent = build_agent(
-            "JOB_MATCHER_MODEL",
-            _DEFAULT_MODEL,
+        agent = agent_for_role(
+            "job_matcher",
             model_spec=self._model_spec,
             require_prefix=True,
             output_type=MatchDecision,

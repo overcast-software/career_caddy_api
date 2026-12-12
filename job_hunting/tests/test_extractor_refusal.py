@@ -609,10 +609,19 @@ class TestAgentRoleRegistry(TestCase):
         self.assertEqual(env_var, "COMPLETENESS_REVIEWER_MODEL")
         self.assertEqual(default, "anthropic:claude-haiku-4-5")
 
-    def test_registered_default_matches_the_module(self):
+    def test_registered_default_is_what_the_reviewer_resolves_to(self):
         """A registry row that disagrees with the code is worse than no
-        row — it reports a model that is not in use."""
+        row — it reports a model that is not in use.
+
+        This compared two literals until CC-300. The reviewer now reads its
+        default from the registry rather than carrying a copy, so this asserts
+        the wiring instead of policing a duplicate."""
+        import os
+        from unittest import mock
+
         from job_hunting.lib.parsers import completeness_reviewer
 
         roles = {spec[0]: spec for spec in _agent_role_specs()}
-        self.assertEqual(roles["completeness_reviewer"][3], completeness_reviewer._DEFAULT_MODEL)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            resolved = completeness_reviewer.CompletenessReviewer().model_spec
+        self.assertEqual(roles["completeness_reviewer"][3], resolved)

@@ -183,6 +183,21 @@ def agent_roles():
     ]
 
 
+# NOTE 2026-12-12 on the five "openai:gpt-5" rows below. A probe of the live
+# OpenAI API with the project's own key that day returned
+# 404 "The model `gpt-5` has been deprecated" — gpt-5 is not currently an
+# option on this account. The default stays gpt-5 by decision: it states what
+# these roles are meant to run on, and turning the option back on is an
+# account change rather than a code change.
+#
+# What that costs, so nobody rediscovers it: a role left on this default
+# fails at call time with a 404 naming the model, not with anything about
+# configuration. Point the role at a model the account serves — any provider
+# — and it works. An Anthropic model chosen to match the role's intent is a
+# valid substitute; that choice is config, which is the whole point of the
+# registry.
+
+
 def role_spec(role):
     """The (env_var, default) pair for one role. Raises on an unknown role."""
     for name, _purpose, env_var, default in agent_roles():
