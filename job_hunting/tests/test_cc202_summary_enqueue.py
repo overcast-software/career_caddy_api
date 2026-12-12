@@ -13,6 +13,7 @@ legacy ``IntegerField`` that rejected real NanoID JobPost ids end-to-end). These
 tests now persist a REAL ``Summary`` against a REAL NanoID ``JobPost`` — the
 exact write that failed before CC-218 — instead of stubbing ``objects.create``.
 """
+import os
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -51,10 +52,7 @@ class TestSummaryEnqueueContract(TestCase):
                 },
             }
         }
-        with patch(
-            "job_hunting.api.views.summaries.credential_missing_for_role",
-            return_value=None,
-        ), patch(
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}), patch(
             "job_hunting.api.views.summaries.ApplicationPromptBuilder"
         ) as mock_builder, patch(
             "job_hunting.api.views.summaries.enqueue"

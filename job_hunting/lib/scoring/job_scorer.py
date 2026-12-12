@@ -2,15 +2,18 @@ from typing import Union
 from jinja2 import Environment, FileSystemLoader
 from pydantic_ai import Agent
 
-from job_hunting.lib.ai_client import agent_for_role
+from job_hunting.lib.ai_client import AiRole
 from .schemas import JobMatchRequest, JobMatchResponse
 from job_hunting.lib.services.prompt_utils import write_prompt_to_file
 
 
 class JobScorer:
-    def __init__(self, client=None, agent=None):
+    def __init__(self, client=None, agent=None, role=None):
         self.client = client
         self.agent = agent
+        # The role is a collaborator, injectable for tests. `client` is
+        # vestigial — it held a raw OpenAI client before CC-300.
+        self.role = role or AiRole.named("job_scorer")
         self.env = Environment(loader=FileSystemLoader("templates"), autoescape=False)  # nosec B701 - text/LLM prompt templates, not HTML
 
     def get_agent(self) -> Agent:
@@ -24,7 +27,7 @@ class JobScorer:
         """
         if self.agent:
             return self.agent
-        self.agent = agent_for_role("job_scorer", output_type=JobMatchResponse)
+        self.agent = self.role.agent(output_type=JobMatchResponse)
         return self.agent
 
     def score_job_match(

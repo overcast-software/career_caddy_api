@@ -12,7 +12,7 @@ from drf_spectacular.utils import (
 from .base import BaseViewSet
 from ._schema import _JSONAPI_ITEM, _JSONAPI_WRITE
 from ..serializers import ScoreSerializer
-from job_hunting.lib.ai_client import credential_missing_for_role
+from job_hunting.lib.ai_client import AiRole
 from job_hunting.lib.cloud_tasks import enqueue
 from job_hunting.lib.services.db_export_service import DbExportService
 from job_hunting.lib.services.application_prompt_builder import ApplicationPromptBuilder
@@ -40,7 +40,7 @@ def _auto_score_job_post(job_post_id: int, user_id: int) -> bool:
     The view's job is row bookkeeping + enqueue; the task re-fetches and runs
     the LLM.
     """
-    if credential_missing_for_role("job_scorer"):
+    if AiRole.named("job_scorer").credential_missing():
         return False
 
     jp = JobPost.objects.filter(pk=job_post_id).first()
@@ -97,7 +97,7 @@ class ScoreViewSet(BaseViewSet):
     def create(self, request):
         data = request.data if isinstance(request.data, dict) else {}
 
-        missing = credential_missing_for_role("job_scorer")
+        missing = AiRole.named("job_scorer").credential_missing()
         if missing:
             return Response(
                 {"errors": [{"detail": missing}]},

@@ -603,11 +603,11 @@ class TestAgentRoleRegistry(TestCase):
     was hiding the one role that can veto a fabricated post."""
 
     def test_completeness_reviewer_is_registered(self):
-        roles = {spec[0]: spec for spec in _agent_role_specs()}
+        roles = {r.name: r for r in _agent_role_specs()}
         self.assertIn("completeness_reviewer", roles)
-        _, _, env_var, default = roles["completeness_reviewer"]
-        self.assertEqual(env_var, "COMPLETENESS_REVIEWER_MODEL")
-        self.assertEqual(default, "anthropic:claude-haiku-4-5")
+        role = roles["completeness_reviewer"]
+        self.assertEqual(role.env_var, "COMPLETENESS_REVIEWER_MODEL")
+        self.assertEqual(role.default, "anthropic:claude-haiku-4-5")
 
     def test_registered_default_is_what_the_reviewer_resolves_to(self):
         """A registry row that disagrees with the code is worse than no
@@ -621,7 +621,7 @@ class TestAgentRoleRegistry(TestCase):
 
         from job_hunting.lib.parsers import completeness_reviewer
 
-        roles = {spec[0]: spec for spec in _agent_role_specs()}
+        roles = {r.name: r for r in _agent_role_specs()}
         with mock.patch.dict(os.environ, {}, clear=True):
             resolved = completeness_reviewer.CompletenessReviewer().model_spec
-        self.assertEqual(roles["completeness_reviewer"][3], resolved)
+        self.assertEqual(roles["completeness_reviewer"].default, resolved)
