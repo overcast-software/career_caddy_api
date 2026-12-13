@@ -156,30 +156,30 @@ def global_default_source():
     return "env" if os.environ.get("CADDY_DEFAULT_MODEL") else "default"
 
 
-def agent_roles():
-    """Every AI role, with the env var and default that configure it."""
+def _agent_role_rows():
+    """Every AI role as an AiRole. Use AiRole.all()."""
     g = global_default_model()
     caddy_default_set = bool(os.environ.get("CADDY_DEFAULT_MODEL"))
     return [
         # agents/ side — these route through agent_factory.get_model() in the
         # agents submodule, not through build_agent here. Listed so the admin
         # page shows the whole surface.
-        ("caddy", "Career Caddy CRUD agent", "CADDY_MODEL", g),
-        ("chat", "In-app chat sidebar", "CHAT_MODEL", g),
-        ("chat_smart", "Smarter-mode chat override (per-turn opt-in)", "CHAT_SMART_MODEL", "anthropic:claude-sonnet-4-6"),
-        ("job_extractor", "Structured extraction from job text", "JOB_EXTRACTOR_MODEL", g),
-        ("browser_scraper", "Browser-driven scrape agent", "BROWSER_SCRAPER_MODEL", g),
+        AiRole("caddy", "Career Caddy CRUD agent", "CADDY_MODEL", g),
+        AiRole("chat", "In-app chat sidebar", "CHAT_MODEL", g),
+        AiRole("chat_smart", "Smarter-mode chat override (per-turn opt-in)", "CHAT_SMART_MODEL", "anthropic:claude-sonnet-4-6"),
+        AiRole("job_extractor", "Structured extraction from job text", "JOB_EXTRACTOR_MODEL", g),
+        AiRole("browser_scraper", "Browser-driven scrape agent", "BROWSER_SCRAPER_MODEL", g),
         # api side — every one of these resolves through build_agent below.
-        ("resume_ingest", "Parses uploaded resume into structured records", "RESUME_INGEST_MODEL", g if caddy_default_set else "openai:gpt-4o"),
-        ("job_parser", "Extracts JobPost fields from scraped HTML", "JOB_PARSER_MODEL", g if caddy_default_set else "openai:gpt-4o"),
-        ("hint_generator", "Suggests scrape selectors / tier-0 hints", "HINT_GENERATOR_MODEL", "openai:gpt-4o-mini"),
-        ("description_arbiter", "Picks between two job descriptions when scrapes disagree", "DESCRIPTION_ARBITER_MODEL", "openai:gpt-4o-mini"),
-        ("completeness_reviewer", "Final gate: does an extracted post read like a real job posting", "COMPLETENESS_REVIEWER_MODEL", "anthropic:claude-haiku-4-5"),
-        ("answer", "Answers an application question from career data", "ANSWER_MODEL", "openai:gpt-5"),
-        ("cover_letter", "Writes a cover letter for a job post", "COVER_LETTER_MODEL", "openai:gpt-5"),
-        ("summary", "Summarises a job post for the list view", "SUMMARY_MODEL", "openai:gpt-5"),
-        ("job_matcher", "Picks the job post an application page belongs to", "JOB_MATCHER_MODEL", "openai:gpt-5"),
-        ("job_scorer", "Scores how well a job post matches the user's profile", "SCORE_MODEL", "openai:gpt-5"),
+        AiRole("resume_ingest", "Parses uploaded resume into structured records", "RESUME_INGEST_MODEL", g if caddy_default_set else "openai:gpt-4o"),
+        AiRole("job_parser", "Extracts JobPost fields from scraped HTML", "JOB_PARSER_MODEL", g if caddy_default_set else "openai:gpt-4o"),
+        AiRole("hint_generator", "Suggests scrape selectors / tier-0 hints", "HINT_GENERATOR_MODEL", "openai:gpt-4o-mini"),
+        AiRole("description_arbiter", "Picks between two job descriptions when scrapes disagree", "DESCRIPTION_ARBITER_MODEL", "openai:gpt-4o-mini"),
+        AiRole("completeness_reviewer", "Final gate: does an extracted post read like a real job posting", "COMPLETENESS_REVIEWER_MODEL", "anthropic:claude-haiku-4-5"),
+        AiRole("answer", "Answers an application question from career data", "ANSWER_MODEL", "openai:gpt-5"),
+        AiRole("cover_letter", "Writes a cover letter for a job post", "COVER_LETTER_MODEL", "openai:gpt-5"),
+        AiRole("summary", "Summarises a job post for the list view", "SUMMARY_MODEL", "openai:gpt-5"),
+        AiRole("job_matcher", "Picks the job post an application page belongs to", "JOB_MATCHER_MODEL", "openai:gpt-5"),
+        AiRole("job_scorer", "Scores how well a job post matches the user's profile", "SCORE_MODEL", "openai:gpt-5"),
     ]
 
 
@@ -198,33 +198,118 @@ def agent_roles():
 # registry.
 
 
+def agent_roles():
+    """Every AI role. Kept as a function because the admin page renders the
+    whole list; a caller after ONE role wants AiRole.named()."""
+    return _agent_role_rows()
+
+
+class AiUnavailable(RuntimeError):
+    """A role was asked to work and cannot, because its provider has no key.
+
+    Carries the sentence a person should read. Whoever is translating to a
+    response catches it — a view returns 503, a background job marks its row
+    failed — and neither has to know what a provider or a credential is.
+
+    This exists so callers stop ASKING. Before it, six views and jobs called
+    a "is a credential present?" helper before delegating, which put the AI
+    layer's business inside an HTTP layer's method. Send the message; let the
+    role object answer for itself.
+    """
+
+    def __init__(self, message, role=None):
+        super().__init__(message)
+        self.role = role
+
+
+@dataclass(frozen=True)
+class AiRole:
+    """One AI role, and everything that decides how it runs.
+
+    A role is not a string. It knows which env var configures it, what it
+    falls back to, which provider that resolves to, and whether that provider
+    has a credential. Ask it for an agent and it either hands one over or
+    raises AiUnavailable. Nothing outside this module needs to take it apart.
+
+    Services take a role as a collaborator, so a test hands over a fake that
+    responds to `agent` instead of reaching into pydantic-ai's internals.
+    """
+
+    name: str
+    purpose: str
+    env_var: str
+    default: str
+
+    @classmethod
+    def all(cls):
+        return _agent_role_rows()
+
+    @classmethod
+    def named(cls, name):
+        for role in _agent_role_rows():
+            if role.name == name:
+                return role
+        raise ValueError(
+            f"Unknown AI role {name!r}. Known roles: "
+            f"{', '.join(r.name for r in _agent_role_rows())}."
+        )
+
+    @property
+    def model_spec(self):
+        """The 'provider:model' string this role resolves to right now."""
+        return _raw_model_setting(self.env_var, self.default)
+
+    @property
+    def source(self):
+        """Where that came from, for the admin page. 'env' or 'default'."""
+        return "env" if os.environ.get(self.env_var) else "default"
+
+    @property
+    def provider(self):
+        provider_name, _bare = split_model_spec(self.model_spec, source=self.env_var)
+        return get_provider(provider_name)
+
+    @property
+    def model_name(self):
+        _provider, bare = split_model_spec(self.model_spec, source=self.env_var)
+        return bare
+
+    def credential_missing(self):
+        """The sentence naming the missing key, or None. Prefer `agent`.
+
+        Public for the admin page, which reports on roles it is not running.
+        A caller about to USE a role should just use it and catch
+        AiUnavailable — asking first is the coupling this replaced.
+        """
+        return provider_credential_missing(self.env_var, self.default)
+
+    def agent(self, **kwargs):
+        """An Agent bound to this role's model, or AiUnavailable.
+
+        Raises rather than returning None, because there is no sensible
+        half-working agent and every caller that got a None had to invent its
+        own error message for the same condition.
+        """
+        missing = self.credential_missing()
+        if missing:
+            raise AiUnavailable(missing, role=self.name)
+        return build_agent(self.env_var, self.default, **kwargs)
+
+
 def role_spec(role):
     """The (env_var, default) pair for one role. Raises on an unknown role."""
-    for name, _purpose, env_var, default in agent_roles():
-        if name == role:
-            return env_var, default
-    raise ValueError(
-        f"Unknown AI role {role!r}. Known roles: "
-        f"{', '.join(r[0] for r in agent_roles())}."
-    )
+    r = AiRole.named(role)
+    return r.env_var, r.default
 
 
 def model_spec_for_role(role):
     """The resolved 'provider:model' string this role will run on."""
-    env_var, default = role_spec(role)
-    return _raw_model_setting(env_var, default)
+    return AiRole.named(role).model_spec
 
 
 def agent_for_role(role, **kwargs):
-    """Build the Agent for a named role. The entry point callers should use."""
-    env_var, default = role_spec(role)
-    return build_agent(env_var, default, **kwargs)
-
-
-def credential_missing_for_role(role):
-    """Message naming the credential this role needs, or None if it has one."""
-    env_var, default = role_spec(role)
-    return provider_credential_missing(env_var, default)
+    """Shorthand for AiRole.named(role).agent(...). Raises AiUnavailable."""
+    return AiRole.named(role).agent(**kwargs)
 
 
 def _raw_model_setting(env_var, default):

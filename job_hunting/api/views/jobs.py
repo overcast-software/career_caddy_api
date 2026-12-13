@@ -52,7 +52,7 @@ from ..serializers import (
     compute_duplicate_candidates,
 )
 from job_hunting.api.permissions import IsGuestReadOnly
-from job_hunting.lib.ai_client import credential_missing_for_role
+from job_hunting.lib.ai_client import AiUnavailable
 from job_hunting.lib.cloud_tasks import enqueue
 from job_hunting.lib.job_post_merge import merge_empty_fields_from_attrs
 from job_hunting.lib.services.summary_service import SummaryService
@@ -2099,15 +2099,15 @@ class JobPostViewSet(BaseViewSet):
                 )
                 summary.save()
             else:
-                missing = credential_missing_for_role("summary")
-                if missing:
+                try:
+                    summary_service = SummaryService(job=obj, resume=resume)
+                    summary = summary_service.generate_summary()
+                except AiUnavailable as exc:
+                    # The role said it cannot run. The view does not
+                    # know what a credential is; it only translates.
                     return Response(
-                        {"errors": [{"detail": missing}]},
-                        status=503,
+                        {"errors": [{"detail": str(exc)}]}, status=503
                     )
-
-                summary_service = SummaryService(job=obj, resume=resume)
-                summary = summary_service.generate_summary()
 
             ResumeSummary.objects.filter(resume_id=resume.id).update(active=False)
             ResumeSummary.objects.get_or_create(

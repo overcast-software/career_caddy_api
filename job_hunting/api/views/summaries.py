@@ -11,7 +11,7 @@ from drf_spectacular.utils import (
 from .base import BaseViewSet
 from ._schema import _JSONAPI_ITEM, _JSONAPI_WRITE
 from ..serializers import SummarySerializer
-from job_hunting.lib.ai_client import credential_missing_for_role
+from job_hunting.lib.ai_client import AiRole
 from job_hunting.lib.cloud_tasks import enqueue
 from job_hunting.lib.models import CareerData
 from job_hunting.lib.services.application_prompt_builder import ApplicationPromptBuilder
@@ -251,7 +251,7 @@ class SummaryViewSet(BaseViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        missing = credential_missing_for_role("summary")
+        missing = AiRole.named("summary").credential_missing()
         if missing:
             return Response(
                 {

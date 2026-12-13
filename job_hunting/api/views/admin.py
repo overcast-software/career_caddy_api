@@ -1,6 +1,5 @@
 import logging
 import math
-import os
 
 from django.contrib.auth import get_user_model
 from django.conf import settings
@@ -63,18 +62,15 @@ def agent_models(request):
     """
     global_default = global_default_model()
     rows = []
-    for role, purpose, env_var, default in _agent_role_specs():
-        val = os.environ.get(env_var)
-        if val:
-            resolved, source = val, "env"
-        else:
-            resolved, source = default, "default"
+    for role in _agent_role_specs():
+        # The role resolves itself. This view used to re-implement the
+        # precedence here, which is how it drifted from what the code ran.
         rows.append({
-            "role": role,
-            "purpose": purpose,
-            "env_var": env_var,
-            "resolved": resolved,
-            "source": source,
+            "role": role.name,
+            "purpose": role.purpose,
+            "env_var": role.env_var,
+            "resolved": role.model_spec,
+            "source": role.source,
         })
     return Response({
         "data": rows,

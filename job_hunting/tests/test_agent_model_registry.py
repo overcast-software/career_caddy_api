@@ -38,9 +38,13 @@ User = get_user_model()
 
 
 def _spec(role):
-    """Return the registry row for ``role``, or None."""
+    """Return the AiRole for ``role``, or None.
+
+    The registry holds AiRole objects rather than tuples since CC-300, so
+    this asks by attribute instead of unpacking by position.
+    """
     for entry in admin_views._agent_role_specs():
-        if entry[0] == role:
+        if entry.name == role:
             return entry
     return None
 
@@ -56,10 +60,9 @@ class JobMatcherRoleRegistrationTests(TestCase):
             "invisible on the AI-roles admin surface and cannot be changed "
             "there.",
         )
-        role, purpose, env_var, default = entry
-        self.assertEqual(env_var, "JOB_MATCHER_MODEL")
-        self.assertTrue(purpose.strip(), "the row needs a human-readable purpose")
-        self.assertTrue(default, "the row needs a concrete default")
+        self.assertEqual(entry.env_var, "JOB_MATCHER_MODEL")
+        self.assertTrue(entry.purpose.strip(), "the row needs a purpose")
+        self.assertTrue(entry.default, "the row needs a concrete default")
 
     def test_matcher_falls_back_to_the_registry_default(self):
         """The advertised default must be the one JobMatcher actually uses.
@@ -71,7 +74,7 @@ class JobMatcherRoleRegistrationTests(TestCase):
         own copy. The drift this test was written to catch is now structurally
         impossible; what it checks is that the wiring is still in place.
         """
-        _, _, _, registry_default = _spec("job_matcher")
+        registry_default = _spec("job_matcher").default
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(job_matcher.JobMatcher().model_spec, registry_default)
 
@@ -94,7 +97,7 @@ class JobMatcherRoleRegistrationTests(TestCase):
         the global cheap fallback — the state that produced the cross-company
         pick.
         """
-        _, _, _, registry_default = _spec("job_matcher")
+        registry_default = _spec("job_matcher").default
         self.assertNotEqual(registry_default, ai_client.GLOBAL_DEFAULT_MODEL)
 
 
@@ -128,7 +131,7 @@ class AgentModelsSurfaceTests(TestCase):
 
         self.assertIsNotNone(row, "job_matcher must be visible on the AI-roles page")
         self.assertEqual(row["env_var"], "JOB_MATCHER_MODEL")
-        _, _, _, registry_default = _spec("job_matcher")
+        registry_default = _spec("job_matcher").default
         self.assertEqual(row["resolved"], registry_default)
         self.assertEqual(row["source"], "default")
 
@@ -156,7 +159,7 @@ class JobMatcherModelResolutionTests(TestCase):
         """With no env var of its own and no global default, the matcher gets
         the model its registry row advertises. The module no longer carries a
         second copy of that literal — see CC-300."""
-        _, _, _, registry_default = _spec("job_matcher")
+        registry_default = _spec("job_matcher").default
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(
                 job_matcher.JobMatcher().model_spec, registry_default

@@ -128,7 +128,7 @@ def score_job(
     Returns the final ``{score, status}`` snapshot for the django_q
     Task row's ``result`` column (useful for /admin/django_q/ filters).
     """
-    from job_hunting.lib.ai_client import credential_missing_for_role
+    from job_hunting.lib.ai_client import AiRole
     from job_hunting.lib.models import CareerData
     from job_hunting.lib.scoring.job_scorer import JobScorer
     from job_hunting.lib.services.application_prompt_builder import (
@@ -177,7 +177,7 @@ def score_job(
         )
         return {"score": None, "status": "failed"}
 
-    if credential_missing_for_role("job_scorer"):
+    if AiRole.named("job_scorer").credential_missing():
         Score.objects.filter(pk=score_id).update(status="failed")
         events.notify("score", score_id, "failed", user_id)
         logger.warning("score_job: no AI client configured")
@@ -262,7 +262,7 @@ def summary_job(
     on ``ResumeSummary``. The view passes ``resume_id`` explicitly so
     the task knows which path (auto vs. resume-bound) to take.
     """
-    from job_hunting.lib.ai_client import credential_missing_for_role
+    from job_hunting.lib.ai_client import AiRole
     from job_hunting.lib.models import CareerData
     from job_hunting.lib.services.application_prompt_builder import (
         ApplicationPromptBuilder,
@@ -301,7 +301,7 @@ def summary_job(
             events.notify("summary", summary_id, "failed", user_id)
             return {"status": "failed"}
 
-    if credential_missing_for_role("summary"):
+    if AiRole.named("summary").credential_missing():
         Summary.objects.filter(pk=summary_id).update(status="failed")
         events.notify("summary", summary_id, "failed", user_id)
         return {"status": "failed"}

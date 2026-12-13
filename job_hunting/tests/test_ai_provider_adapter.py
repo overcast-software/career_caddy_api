@@ -32,18 +32,18 @@ class RegistryTests(TestCase):
     def test_every_role_resolves_to_a_supported_provider(self):
         """A row nobody can build a client for is a config-time bug."""
         with mock.patch.dict(os.environ, {}, clear=True):
-            for role, _purpose, env_var, _default in ai_client.agent_roles():
-                spec = ai_client.model_spec_for_role(role)
-                provider, bare = ai_client.split_model_spec(spec, source=env_var)
+            for role in ai_client.AiRole.all():
                 self.assertIn(
-                    provider,
+                    role.provider.name,
                     ai_client.supported_providers(),
-                    f"role {role} resolves to unsupported provider {provider}",
+                    f"role {role.name} resolves to an unsupported provider",
                 )
-                self.assertTrue(bare, f"role {role} resolved to an empty model name")
+                self.assertTrue(
+                    role.model_name, f"role {role.name} resolved to an empty model"
+                )
 
     def test_role_names_are_unique(self):
-        names = [r[0] for r in ai_client.agent_roles()]
+        names = [r.name for r in ai_client.AiRole.all()]
         self.assertEqual(len(names), len(set(names)))
 
     def test_unknown_role_raises_and_names_the_known_ones(self):
@@ -62,11 +62,11 @@ class RegistryTests(TestCase):
         """
         env = {"CADDY_DEFAULT_MODEL": ANTHROPIC_SPEC}
         with mock.patch.dict(os.environ, env, clear=True):
-            for role, _p, _e, _d in ai_client.agent_roles():
+            for role in ai_client.AiRole.all():
                 self.assertEqual(
-                    ai_client.model_spec_for_role(role),
+                    role.model_spec,
                     ANTHROPIC_SPEC,
-                    f"role {role} ignored CADDY_DEFAULT_MODEL",
+                    f"role {role.name} ignored CADDY_DEFAULT_MODEL",
                 )
 
     def test_a_roles_own_env_var_beats_the_global_default(self):
@@ -146,9 +146,12 @@ class AcceptanceTests(TestCase):
         global default, because the question is whether the ADAPTER can
         redirect them all — not whether their defaults happen to agree.
         """
-        env = {"CADDY_DEFAULT_MODEL": ANTHROPIC_SPEC}
-        for _role, _purpose, env_var, _default in ai_client.agent_roles():
-            env[env_var] = ANTHROPIC_SPEC
+        # A credential, because a role now REFUSES to build an agent
+        # without one rather than handing back something unusable.
+        env = {"CADDY_DEFAULT_MODEL": ANTHROPIC_SPEC,
+               "ANTHROPIC_API_KEY": "sk-test"}
+        for role in ai_client.AiRole.all():
+            env[role.env_var] = ANTHROPIC_SPEC
 
         with mock.patch.dict(os.environ, env, clear=True), mock.patch(
             "pydantic_ai.models.anthropic.AnthropicModel"
@@ -157,8 +160,8 @@ class AcceptanceTests(TestCase):
         ) as openai_model, mock.patch(
             "pydantic_ai.models.openai.OpenAIChatModel"
         ) as ollama_model:
-            for role, _p, _e, _d in ai_client.agent_roles():
-                ai_client.agent_for_role(role)
+            for role in ai_client.AiRole.all():
+                role.agent()
 
         openai_model.assert_not_called()
         ollama_model.assert_not_called()
@@ -167,13 +170,13 @@ class AcceptanceTests(TestCase):
         """A role on Anthropic must not be told to set OPENAI_API_KEY."""
         env = {"JOB_PARSER_MODEL": ANTHROPIC_SPEC}
         with mock.patch.dict(os.environ, env, clear=True):
-            msg = ai_client.credential_missing_for_role("job_parser")
+            msg = ai_client.AiRole.named("job_parser").credential_missing()
         self.assertIsNotNone(msg)
         self.assertIn("ANTHROPIC_API_KEY", msg)
 
         env = {"JOB_PARSER_MODEL": ANTHROPIC_SPEC, "ANTHROPIC_API_KEY": "sk-test"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertIsNone(ai_client.credential_missing_for_role("job_parser"))
+            self.assertIsNone(ai_client.AiRole.named("job_parser").credential_missing())
 
 
 class PricingCoverageTests(TestCase):
@@ -192,10 +195,7 @@ class PricingCoverageTests(TestCase):
 
     def test_pricing_gaps_are_exactly_the_known_ones(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            defaults = {
-                ai_client.model_spec_for_role(role)
-                for role, _p, _e, _d in ai_client.agent_roles()
-            }
+            defaults = {role.model_spec for role in ai_client.AiRole.all()}
         missing = {d for d in defaults if d not in MODEL_PRICING}
         self.assertEqual(
             missing,
@@ -250,7 +250,7 @@ class ProviderRegistryTests(TestCase):
         )
         env = {"JOB_PARSER_MODEL": "acme:rocket-1"}
         with mock.patch.dict(os.environ, env, clear=True):
-            msg = ai_client.credential_missing_for_role("job_parser")
+            msg = ai_client.AiRole.named("job_parser").credential_missing()
         self.assertIn("ACME_API_KEY", msg)
 
     def test_a_local_provider_needs_no_credential(self):
@@ -259,7 +259,7 @@ class ProviderRegistryTests(TestCase):
         )
         env = {"JOB_PARSER_MODEL": "onprem:llama"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertIsNone(ai_client.credential_missing_for_role("job_parser"))
+            self.assertIsNone(ai_client.AiRole.named("job_parser").credential_missing())
 
     def test_the_three_shipped_providers_are_registered(self):
         for name in ("openai", "anthropic", "ollama"):
@@ -269,3 +269,84 @@ class ProviderRegistryTests(TestCase):
         with self.assertRaises(ValueError) as ctx:
             ai_client.get_provider("nope")
         self.assertIn("anthropic", str(ctx.exception))
+
+
+class RoleAsCollaboratorTests(TestCase):
+    """A role is an object you hand to a service, not a string you look up.
+
+    The point of these two tests is what they DO NOT do. Neither patches
+    `pydantic_ai`, an SDK model class, or a module path. A test that has to
+    reach into a third-party library to make the subject testable is telling
+    you the subject has no seam; these inject a double instead, which is only
+    possible because the collaborator arrives through the constructor.
+    """
+
+    class FakeAgent:
+        def __init__(self, output):
+            self._output = output
+            self.prompts = []
+
+        def run_sync(self, prompt):
+            self.prompts.append(prompt)
+            return type("Result", (), {"output": self._output})()
+
+    class FakeRole:
+        """Responds to `agent`. That is the whole contract."""
+
+        def __init__(self, agent=None, unavailable=None):
+            self._agent = agent
+            self._unavailable = unavailable
+            self.kwargs = None
+
+        def agent(self, **kwargs):
+            self.kwargs = kwargs
+            if self._unavailable:
+                raise ai_client.AiUnavailable(self._unavailable, role="fake")
+            return self._agent
+
+    def test_a_service_uses_the_role_it_was_given(self):
+        from job_hunting.lib.services.summary_service import SummaryService
+
+        agent = self.FakeAgent("a summary")
+        role = self.FakeRole(agent=agent)
+        svc = SummaryService(job=None, resume_markdown="resume md", role=role)
+        svc.job = type("J", (), {"description": "a job", "id": "jp1"})()
+
+        self.assertEqual(svc.generate_content(), "a summary")
+        self.assertIn("system_prompt", role.kwargs)
+        self.assertEqual(len(agent.prompts), 1)
+
+    def test_a_role_that_cannot_run_raises_rather_than_returning_none(self):
+        """Every caller that got a None had to invent its own error message
+        for the same condition. One exception carries the sentence."""
+        role = self.FakeRole(unavailable="AI client not configured. Set ACME_KEY.")
+        with self.assertRaises(ai_client.AiUnavailable) as ctx:
+            role.agent()
+        self.assertIn("ACME_KEY", str(ctx.exception))
+
+
+class AiRoleTests(TestCase):
+    def test_agent_raises_when_the_provider_has_no_credential(self):
+        env = {"JOB_PARSER_MODEL": ANTHROPIC_SPEC}
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ai_client.AiUnavailable) as ctx:
+                ai_client.AiRole.named("job_parser").agent()
+        self.assertIn("ANTHROPIC_API_KEY", str(ctx.exception))
+        self.assertEqual(ctx.exception.role, "job_parser")
+
+    def test_a_role_knows_its_provider_and_bare_model_name(self):
+        env = {"JOB_PARSER_MODEL": "anthropic:claude-haiku-4-5"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            role = ai_client.AiRole.named("job_parser")
+            self.assertEqual(role.provider.name, "anthropic")
+            self.assertEqual(role.model_name, "claude-haiku-4-5")
+            self.assertEqual(role.source, "env")
+
+    def test_source_says_default_when_no_env_var_is_set(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(ai_client.AiRole.named("job_parser").source, "default")
+
+    def test_an_unknown_role_names_the_known_ones(self):
+        with self.assertRaises(ValueError) as ctx:
+            ai_client.AiRole.named("nope")
+        self.assertIn("job_parser", str(ctx.exception))
