@@ -135,8 +135,8 @@ class CoverLetterService:
 
         Same rendered prompt, same system prompt — only the transport
         differs. `self.ai_client` is unused on this path; the callers'
-        OPENAI_API_KEY gates became provider-aware for it
-        (ai_client.provider_credential_missing).
+        OPENAI_API_KEY gates became provider-aware and then went away
+        entirely (CC-302) — the role refuses the work now.
         """
         agent = build_prose_agent(
             self.provider,

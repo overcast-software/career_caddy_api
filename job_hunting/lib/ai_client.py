@@ -275,13 +275,37 @@ class AiRole:
         return bare
 
     def credential_missing(self):
-        """The sentence naming the missing key, or None. Prefer `agent`.
+        """The sentence naming the missing key, or None. A REPORT, not a gate.
 
-        Public for the admin page, which reports on roles it is not running.
-        A caller about to USE a role should just use it and catch
-        AiUnavailable — asking first is the coupling this replaced.
+        Its one production caller is the admin page, which renders a table of
+        roles it is NOT running and needs the sentence as a cell. Anything
+        about to USE a role calls `agent`; anything about to ACCEPT WORK for
+        one calls `ensure_available`. Both raise.
+
+        If you are writing `if role.credential_missing():` then you are asking
+        a question whose only answer is "so do not proceed" — which is what
+        the exception already says, once, in words a person can read. That
+        branch is the coupling CC-300 set out to remove and CC-302 finished.
         """
         return provider_credential_missing(self.env_var, self.default)
+
+    def ensure_available(self):
+        """Confirm this role can work. Returns nothing; raises AiUnavailable.
+
+        A COMMAND, not a query. It returns None on success precisely so that
+        a caller cannot branch on it and cannot invent its own sentence for a
+        condition this object already describes.
+
+        It exists for the one caller that genuinely cannot "just use it and
+        catch": a producer ACCEPTING work it will not run itself. A view that
+        enqueues a score never calls an LLM — Cloud Tasks does, minutes later
+        — so the view has no call to wrap. Checking at the producer lets the
+        door refuse the work while the view stays ignorant of credentials: it
+        enqueues, and catches AiUnavailable if the door is shut.
+        """
+        missing = self.credential_missing()
+        if missing:
+            raise AiUnavailable(missing, role=self.name)
 
     def agent(self, **kwargs):
         """An Agent bound to this role's model, or AiUnavailable.
@@ -290,9 +314,7 @@ class AiRole:
         half-working agent and every caller that got a None had to invent its
         own error message for the same condition.
         """
-        missing = self.credential_missing()
-        if missing:
-            raise AiUnavailable(missing, role=self.name)
+        self.ensure_available()
         return build_agent(self.env_var, self.default, **kwargs)
 
 

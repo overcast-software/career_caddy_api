@@ -128,7 +128,7 @@ def score_job(
     Returns the final ``{score, status}`` snapshot for the django_q
     Task row's ``result`` column (useful for /admin/django_q/ filters).
     """
-    from job_hunting.lib.ai_client import AiRole
+    from job_hunting.lib.ai_client import AiRole, AiUnavailable
     from job_hunting.lib.models import CareerData
     from job_hunting.lib.scoring.job_scorer import JobScorer
     from job_hunting.lib.services.application_prompt_builder import (
@@ -177,10 +177,20 @@ def score_job(
         )
         return {"score": None, "status": "failed"}
 
-    if AiRole.named("job_scorer").credential_missing():
+    # Tell the role to confirm it can work; do not ask it what is wrong.
+    #
+    # Reachable only in a narrow window now that enqueue refuses this work at
+    # the producer (CC-302): the credential was present when the job was
+    # accepted and is gone by the time it runs. Caught SPECIFICALLY rather
+    # than left to the generic handler below, which re-raises so Cloud Tasks
+    # retries — and no number of retries will conjure an API key. A missing
+    # credential is terminal, so it returns a verdict instead.
+    try:
+        AiRole.named("job_scorer").ensure_available()
+    except AiUnavailable as exc:
         Score.objects.filter(pk=score_id).update(status="failed")
         events.notify("score", score_id, "failed", user_id)
-        logger.warning("score_job: no AI client configured")
+        logger.warning("score_job: %s", exc)
         return {"score": None, "status": "failed"}
 
     scorer = JobScorer()
@@ -262,7 +272,7 @@ def summary_job(
     on ``ResumeSummary``. The view passes ``resume_id`` explicitly so
     the task knows which path (auto vs. resume-bound) to take.
     """
-    from job_hunting.lib.ai_client import AiRole
+    from job_hunting.lib.ai_client import AiRole, AiUnavailable
     from job_hunting.lib.models import CareerData
     from job_hunting.lib.services.application_prompt_builder import (
         ApplicationPromptBuilder,
@@ -301,9 +311,14 @@ def summary_job(
             events.notify("summary", summary_id, "failed", user_id)
             return {"status": "failed"}
 
-    if AiRole.named("summary").credential_missing():
+    # See the note in score_job: terminal, so it is caught here rather than
+    # left to a handler that would have Cloud Tasks retry it (CC-302).
+    try:
+        AiRole.named("summary").ensure_available()
+    except AiUnavailable as exc:
         Summary.objects.filter(pk=summary_id).update(status="failed")
         events.notify("summary", summary_id, "failed", user_id)
+        logger.warning("summary_job: %s", exc)
         return {"status": "failed"}
 
     try:
@@ -379,16 +394,12 @@ def cover_letter_job(
     ``job_post_id`` from the view's row-creation step, so the task
     re-fetches by pk and re-derives context.
     """
-    from job_hunting.lib.ai_client import get_client, provider_credential_missing
+    from job_hunting.lib.ai_client import AiRole, AiUnavailable, get_client
     from job_hunting.lib.models import CareerData
     from job_hunting.lib.services.application_prompt_builder import (
         ApplicationPromptBuilder,
     )
-    from job_hunting.lib.services.cover_letter_service import (
-        COVER_LETTER_MODEL_DEFAULT,
-        COVER_LETTER_MODEL_ENV,
-        CoverLetterService,
-    )
+    from job_hunting.lib.services.cover_letter_service import CoverLetterService
     from job_hunting.models import CoverLetter, JobPost, Resume
 
     cl = CoverLetter.objects.filter(pk=cover_letter_id).first()
@@ -425,14 +436,15 @@ def cover_letter_job(
             events.notify("cover_letter", cover_letter_id, "failed", user_id)
             return {"status": "failed"}
 
-    # CC-236: the gate asks whether THIS ROLE's provider is configured, not
-    # whether OPENAI_API_KEY is set. With COVER_LETTER_MODEL pointed at
-    # Anthropic there is no OpenAI client to build and none is needed, so the
-    # old `get_client() is None` check failed every generation on a
-    # correctly-configured stack.
-    if provider_credential_missing(COVER_LETTER_MODEL_ENV, COVER_LETTER_MODEL_DEFAULT):
+    # CC-236 made this provider-aware rather than assuming OPENAI_API_KEY.
+    # CC-302 stops it spelling out the env var and the default at the call
+    # site: the role owns both. Terminal, so caught here — see score_job.
+    try:
+        AiRole.named("cover_letter").ensure_available()
+    except AiUnavailable as exc:
         CoverLetter.objects.filter(pk=cover_letter_id).update(status="failed")
         events.notify("cover_letter", cover_letter_id, "failed", user_id)
+        logger.warning("generate_cover_letter_task: %s", exc)
         return {"status": "failed"}
 
     client = get_client(required=False)
@@ -479,13 +491,9 @@ def answer_job(
     CareerData; ``resume_id`` set means use that specific resume's
     exported markdown.
     """
-    from job_hunting.lib.ai_client import get_client, provider_credential_missing
+    from job_hunting.lib.ai_client import AiRole, AiUnavailable, get_client
     from job_hunting.lib.models import CareerData
-    from job_hunting.lib.services.answer_service import (
-        ANSWER_MODEL_DEFAULT,
-        ANSWER_MODEL_ENV,
-        AnswerService,
-    )
+    from job_hunting.lib.services.answer_service import AnswerService
     from job_hunting.lib.services.application_prompt_builder import (
         ApplicationPromptBuilder,
     )
@@ -532,10 +540,13 @@ def answer_job(
             prompt_builder.build_from_career_data(career_data) or ""
         )
 
-    # CC-236: provider-aware — see the same gate in generate_cover_letter_task.
-    if provider_credential_missing(ANSWER_MODEL_ENV, ANSWER_MODEL_DEFAULT):
+    # Provider-aware and role-owned — see generate_cover_letter_task.
+    try:
+        AiRole.named("answer").ensure_available()
+    except AiUnavailable as exc:
         Answer.objects.filter(pk=answer_id).update(status="failed")
         events.notify("answer", answer_id, "failed", user_id)
+        logger.warning("answer_job: %s", exc)
         return {"status": "failed"}
 
     client = get_client(required=False)

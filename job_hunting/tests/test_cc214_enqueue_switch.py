@@ -7,6 +7,8 @@ tests — the create-task seam is patched so no google SDK import is needed.
 """
 
 import json
+import os
+from unittest import mock
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
@@ -25,6 +27,19 @@ _TASKS_SETTINGS = dict(
 
 
 class TestEnqueueSwitch(TestCase):
+
+    def setUp(self):
+        """CC-302: the producer now refuses AI work whose role has no key.
+
+        These tests are about WHICH TRANSPORT enqueue picks, so a credential
+        is setup, not subject. Without one the producer correctly refuses
+        before any transport is chosen and the test never reaches its point.
+        """
+        super().setUp()
+        patcher = mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @override_settings(CC_TASKS_ENABLED=False)
     def test_disabled_writes_a_job_row_no_cloud_task(self):
         with patch("job_hunting.lib.cloud_tasks._create_task") as mock_create:
