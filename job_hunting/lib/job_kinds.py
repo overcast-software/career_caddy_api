@@ -62,6 +62,31 @@ KIND_REGISTRY: dict[str, str] = {
 }
 
 
+# kind -> the AI role its worker will run on, for the kinds whose producer
+# must refuse work it already knows cannot be done (CC-302).
+#
+# WHY THIS LIVES BESIDE KIND_REGISTRY: a view that enqueues AI work never
+# calls an LLM — the worker does, minutes later, on another service — so the
+# view has nothing to wrap in a try/except and used to ask a credential
+# helper instead, which put the AI layer's business inside an HTTP method.
+# `enqueue` is the one place that already knows a kind's identity, so it is
+# where the role gets TOLD to confirm it can work. The view then simply
+# enqueues and catches AiUnavailable.
+#
+# DELIBERATELY ONLY THESE FOUR. They are exactly the kinds whose producers
+# already guarded before CC-302, so this map changes WHERE the refusal
+# happens, not WHICH work gets refused. The other AI-backed kinds
+# (resume_ingest, parse_scrape, job_application_match) accept work today and
+# fail in the worker; moving them here would be a new behaviour change and
+# belongs in its own ticket.
+KIND_AI_ROLES: dict[str, str] = {
+    "score": "job_scorer",
+    "summary": "summary",
+    "answer": "answer",
+    "cover_letter": "cover_letter",
+}
+
+
 # Worker verdicts that mean "the job did NOT produce its result row" (as
 # opposed to a healthy completion). Both transports (the Cloud Tasks
 # /tasks/run-job/ handler and the self-host run_jobs runner) log these at

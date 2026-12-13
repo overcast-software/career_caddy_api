@@ -141,6 +141,11 @@ def enqueue_cover_letter(cover_letter_id, *, injected_prompt=None) -> None:
       CC-208 checklist described, would have left self-host cover-letter
       generation with no transport at all.
     """
+    # The GCP branch below bypasses enqueue() entirely, so the role check has
+    # to happen here too or cover-letter would be the one AI path that still
+    # accepts work it cannot do — on the deployment that actually runs. CC-302.
+    _ensure_ai_role_for_kind("cover_letter")
+
     if cloud_tasks_enabled():
         _create_task(
             COVER_LETTER_HANDLER_PATH,
@@ -156,6 +161,24 @@ def enqueue_cover_letter(cover_letter_id, *, injected_prompt=None) -> None:
         cover_letter_id=cover_letter_id,
         injected_prompt=injected_prompt,
     )
+
+
+def _ensure_ai_role_for_kind(kind: str) -> None:
+    """Tell the role behind ``kind`` to confirm it can work. Raises.
+
+    A no-op for kinds with no AI role. Imports are local for the same reason
+    the KIND_REGISTRY import is: keeping Django app-loading free of the AI
+    dependency graph.
+    """
+    from job_hunting.lib.job_kinds import KIND_AI_ROLES
+
+    role_name = KIND_AI_ROLES.get(kind)
+    if not role_name:
+        return
+
+    from job_hunting.lib.ai_client import AiRole
+
+    AiRole.named(role_name).ensure_available()
 
 
 def enqueue(kind: str, *, run_after=None, max_attempts: int = 1, **payload) -> None:
@@ -187,6 +210,11 @@ def enqueue(kind: str, *, run_after=None, max_attempts: int = 1, **payload) -> N
 
     if kind not in KIND_REGISTRY:
         raise ValueError(f"enqueue: unknown job kind {kind!r}")
+
+    # Same principle as the kind check above, one layer up: refuse at the
+    # producer rather than deep in a worker. Raises AiUnavailable, which the
+    # caller translates (a view to a 503). CC-302.
+    _ensure_ai_role_for_kind(kind)
 
     if cloud_tasks_enabled():
         body = {"kind": kind, "payload": payload}

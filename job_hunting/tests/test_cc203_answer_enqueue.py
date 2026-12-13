@@ -47,12 +47,11 @@ class TestAnswerEnqueueContract(TestCase):
         }
 
     def test_ai_assist_creates_pending_and_enqueues_answer_kind(self):
-        # CC-236: the view no longer asks "is there an OpenAI client?" — it
-        # asks whether the ANSWER_MODEL role's provider has a credential.
-        with patch(
-            "job_hunting.api.views.questions.provider_credential_missing",
-            return_value=None,
-        ), patch("job_hunting.api.views.questions.enqueue") as mock_enqueue:
+        # CC-236 made the view ask about the ANSWER_MODEL role rather than
+        # OpenAI. CC-302 stopped it asking at all — enqueue refuses the work
+        # and the view catches AiUnavailable. enqueue is mocked here, so the
+        # producer's check never runs and no credential is needed.
+        with patch("job_hunting.api.views.questions.enqueue") as mock_enqueue:
             resp = self.client.post(
                 ANSWERS_URL,
                 data=self._payload(ai_assist=True),

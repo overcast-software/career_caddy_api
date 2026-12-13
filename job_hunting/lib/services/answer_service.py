@@ -334,8 +334,8 @@ class AnswerService:
         The prompt and system prompt are the SAME strings the OpenAI path
         sends — only the transport changes. `self.ai_client` is unused here:
         an Anthropic run has no OpenAI client to inject, which is why the
-        callers' `get_client() is None` gates became provider-aware
-        (ai_client.provider_credential_missing).
+        callers' `get_client() is None` gates became provider-aware and
+        then went away entirely (CC-302) — the role refuses the work now.
         """
         from job_hunting.lib.ai_client import build_prose_agent
 

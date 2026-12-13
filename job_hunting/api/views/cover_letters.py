@@ -1,5 +1,6 @@
 import logging
 
+from django.db import transaction
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
@@ -15,11 +16,7 @@ from .base import BaseViewSet
 from ._schema import _JSONAPI_ITEM, _JSONAPI_WRITE
 from ..serializers import CoverLetterSerializer
 from job_hunting.api.permissions import IsGuestReadOnly
-from job_hunting.lib.ai_client import provider_credential_missing
-from job_hunting.lib.services.cover_letter_service import (
-    COVER_LETTER_MODEL_DEFAULT,
-    COVER_LETTER_MODEL_ENV,
-)
+from job_hunting.lib.ai_client import AiUnavailable
 from job_hunting.lib.cloud_tasks import enqueue_cover_letter
 from job_hunting.lib.services.application_prompt_builder import ApplicationPromptBuilder
 from job_hunting.lib.models import CareerData
@@ -328,28 +325,30 @@ class CoverLetterViewSet(BaseViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        # CC-236: the cover-letter role can be pointed at any supported
-        # provider, so the readiness check follows COVER_LETTER_MODEL rather
-        # than assuming OpenAI. An OpenAI-configured stack gets the identical
-        # 503 and message it got before.
-        missing = provider_credential_missing(
-            COVER_LETTER_MODEL_ENV, COVER_LETTER_MODEL_DEFAULT
-        )
-        if missing:
-            return Response({"errors": [{"detail": missing}]}, status=503)
-
-        cover_letter = CoverLetter.objects.create(
-            user_id=user_id,
-            resume_id=(resume.id if resume else None),
-            job_post_id=job_post.id,
-            company_id=(company.id if company else None),
-            status="pending",
-        )
-
+        # CC-302: this view no longer asks whether a credential exists.
+        # enqueue_cover_letter refuses work the cover_letter role cannot do
+        # and raises AiUnavailable carrying the sentence to show. Atomic so a
+        # refusal leaves no CoverLetter parked on 'pending'. An
+        # OpenAI-configured stack gets the identical 503 it got before.
+        #
         # CC-169: dispatch via Cloud Tasks when CC_TASKS_ENABLED (GCP Cloud
-        # Run), else fall back to the django-q2 async_task worker. Same task,
-        # same args, same durable CoverLetter row.
-        enqueue_cover_letter(cover_letter.id, injected_prompt=injected_prompt)
+        # Run), else a Job row for the self-host runner. Same task, same
+        # args, same durable CoverLetter row.
+        try:
+            with transaction.atomic():
+                cover_letter = CoverLetter.objects.create(
+                    user_id=user_id,
+                    resume_id=(resume.id if resume else None),
+                    job_post_id=job_post.id,
+                    company_id=(company.id if company else None),
+                    status="pending",
+                )
+
+                enqueue_cover_letter(
+                    cover_letter.id, injected_prompt=injected_prompt
+                )
+        except AiUnavailable as exc:
+            return Response({"errors": [{"detail": str(exc)}]}, status=503)
 
         return Response({"data": ser.to_resource(cover_letter)}, status=status.HTTP_202_ACCEPTED)
 

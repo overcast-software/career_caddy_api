@@ -1,5 +1,7 @@
 import math
 
+from django.db import transaction
+
 from rest_framework import status
 from rest_framework.response import Response
 from drf_spectacular.utils import (
@@ -11,7 +13,7 @@ from drf_spectacular.utils import (
 from .base import BaseViewSet
 from ._schema import _JSONAPI_ITEM, _JSONAPI_WRITE
 from ..serializers import SummarySerializer
-from job_hunting.lib.ai_client import AiRole
+from job_hunting.lib.ai_client import AiUnavailable
 from job_hunting.lib.cloud_tasks import enqueue
 from job_hunting.lib.models import CareerData
 from job_hunting.lib.services.application_prompt_builder import ApplicationPromptBuilder
@@ -251,17 +253,6 @@ class SummaryViewSet(BaseViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        missing = AiRole.named("summary").credential_missing()
-        if missing:
-            return Response(
-                {
-                    "errors": [
-                        {"detail": "AI client not configured. Set OPENAI_API_KEY."}
-                    ]
-                },
-                status=503,
-            )
-
         career_markdown = None
         if resume is None:
             career_data = CareerData.for_user(user_id)
@@ -273,18 +264,26 @@ class SummaryViewSet(BaseViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        summary = Summary.objects.create(
-            job_post_id=job_post.id,
-            user_id=user_id,
-            status="pending",
-        )
+        # Atomic so a refused enqueue leaves no Summary parked on 'pending'.
+        # The old guard here hardcoded "Set OPENAI_API_KEY" even when the
+        # summary role was pointed at Anthropic; the exception carries the
+        # right sentence for whichever provider is configured (CC-302).
+        try:
+            with transaction.atomic():
+                summary = Summary.objects.create(
+                    job_post_id=job_post.id,
+                    user_id=user_id,
+                    status="pending",
+                )
 
-        enqueue(
-            "summary",
-            summary_id=summary.id,
-            resume_id=resume.id if resume is not None else None,
-            injected_prompt=injected_prompt,
-        )
+                enqueue(
+                    "summary",
+                    summary_id=summary.id,
+                    resume_id=resume.id if resume is not None else None,
+                    injected_prompt=injected_prompt,
+                )
+        except AiUnavailable as exc:
+            return Response({"errors": [{"detail": str(exc)}]}, status=503)
 
         ser = self.get_serializer()
         return Response({"data": ser.to_resource(summary)}, status=status.HTTP_202_ACCEPTED)

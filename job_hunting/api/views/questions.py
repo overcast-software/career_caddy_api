@@ -1,6 +1,7 @@
 import logging
 import math
 
+from django.db import transaction
 from django.db.models import Q
 from rest_framework import status
 from rest_framework.decorators import action
@@ -25,11 +26,7 @@ from ..serializers import (
     QuestionSerializer,
     AnswerSerializer,
 )
-from job_hunting.lib.ai_client import provider_credential_missing
-from job_hunting.lib.services.answer_service import (
-    ANSWER_MODEL_DEFAULT,
-    ANSWER_MODEL_ENV,
-)
+from job_hunting.lib.ai_client import AiUnavailable
 from job_hunting.lib.cloud_tasks import enqueue
 from job_hunting.models import (
     Question,
@@ -449,25 +446,28 @@ class AnswerViewSet(BaseViewSet):
                 )
 
         if not content and ai_assist:
-            # AI generation — create a pending record and dispatch async
-            # CC-236: the answer role can be pointed at any supported
-            # provider, so readiness follows ANSWER_MODEL rather than
-            # assuming OpenAI. An OpenAI-configured stack gets the identical
-            # 503 and message it got before.
-            missing = provider_credential_missing(
-                ANSWER_MODEL_ENV, ANSWER_MODEL_DEFAULT
-            )
-            if missing:
-                return Response({"errors": [{"detail": missing}]}, status=503)
+            # AI generation — create a pending record and dispatch async.
+            #
+            # CC-302: this view no longer asks whether a credential exists.
+            # enqueue refuses work the answer role cannot do and raises
+            # AiUnavailable with the sentence to show. Atomic so a refusal
+            # leaves no Answer parked on 'pending' for a worker that will
+            # never run. An OpenAI-configured stack gets the identical 503
+            # and message it got before.
+            try:
+                with transaction.atomic():
+                    obj = Answer.objects.create(
+                        question_id=question.id, status="pending"
+                    )
 
-            obj = Answer.objects.create(question_id=question.id, status="pending")
-
-            enqueue(
-                "answer",
-                answer_id=obj.id,
-                injected_prompt=injected_prompt,
-                resume_id=resume_id or None,
-            )
+                    enqueue(
+                        "answer",
+                        answer_id=obj.id,
+                        injected_prompt=injected_prompt,
+                        resume_id=resume_id or None,
+                    )
+            except AiUnavailable as exc:
+                return Response({"errors": [{"detail": str(exc)}]}, status=503)
 
             return Response({"data": ser.to_resource(obj)}, status=status.HTTP_202_ACCEPTED)
 

@@ -11,6 +11,8 @@ Covers:
 """
 
 import json
+import os
+from unittest import mock
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
@@ -33,6 +35,19 @@ _TASKS_SETTINGS = dict(
 
 
 class TestEnqueueCoverLetterProducer(TestCase):
+
+    def setUp(self):
+        """CC-302: the producer now refuses AI work whose role has no key.
+
+        These tests are about WHICH TRANSPORT enqueue picks, so a credential
+        is setup, not subject. Without one the producer correctly refuses
+        before any transport is chosen and the test never reaches its point.
+        """
+        super().setUp()
+        patcher = mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @override_settings(CC_TASKS_ENABLED=False)
     def test_self_host_writes_a_job_row(self):
         """CC-208: this branch used to go straight to django-q2.

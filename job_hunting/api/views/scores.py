@@ -9,10 +9,12 @@ from drf_spectacular.utils import (
     OpenApiResponse,
 )
 
+from django.db import transaction
+
 from .base import BaseViewSet
 from ._schema import _JSONAPI_ITEM, _JSONAPI_WRITE
 from ..serializers import ScoreSerializer
-from job_hunting.lib.ai_client import AiRole
+from job_hunting.lib.ai_client import AiUnavailable
 from job_hunting.lib.cloud_tasks import enqueue
 from job_hunting.lib.services.db_export_service import DbExportService
 from job_hunting.lib.services.application_prompt_builder import ApplicationPromptBuilder
@@ -40,9 +42,6 @@ def _auto_score_job_post(job_post_id: int, user_id: int) -> bool:
     The view's job is row bookkeeping + enqueue; the task re-fetches and runs
     the LLM.
     """
-    if AiRole.named("job_scorer").credential_missing():
-        return False
-
     jp = JobPost.objects.filter(pk=job_post_id).first()
     if not jp or not jp.description or not jp.description.strip():
         return False
@@ -53,23 +52,33 @@ def _auto_score_job_post(job_post_id: int, user_id: int) -> bool:
     if not resume_markdown.strip():
         return False
 
-    my_score = Score.objects.filter(
-        job_post_id=job_post_id, resume_id=None, user_id=user_id
-    ).first()
-    if my_score:
-        my_score.status = "pending"
-        my_score.score = None
-        my_score.explanation = None
-        my_score.save()
-    else:
-        my_score = Score.objects.create(
-            job_post_id=job_post_id,
-            resume_id=None,
-            user_id=user_id,
-            status="pending",
-        )
+    # The row write and the enqueue are one unit. If the scorer role has no
+    # credential, enqueue raises and the atomic block rolls the Score back —
+    # otherwise this would leave a row parked on status='pending' that no
+    # worker will ever finish, which the SPA renders as "Generating…"
+    # forever (the CC-293 shape). Returning False with nothing written is
+    # this helper's documented contract.
+    try:
+        with transaction.atomic():
+            my_score = Score.objects.filter(
+                job_post_id=job_post_id, resume_id=None, user_id=user_id
+            ).first()
+            if my_score:
+                my_score.status = "pending"
+                my_score.score = None
+                my_score.explanation = None
+                my_score.save()
+            else:
+                my_score = Score.objects.create(
+                    job_post_id=job_post_id,
+                    resume_id=None,
+                    user_id=user_id,
+                    status="pending",
+                )
 
-    enqueue("score", score_id=my_score.id, trigger="auto_score")
+            enqueue("score", score_id=my_score.id, trigger="auto_score")
+    except AiUnavailable:
+        return False
     return True
 
 
@@ -96,13 +105,6 @@ class ScoreViewSet(BaseViewSet):
     )
     def create(self, request):
         data = request.data if isinstance(request.data, dict) else {}
-
-        missing = AiRole.named("job_scorer").credential_missing()
-        if missing:
-            return Response(
-                {"errors": [{"detail": missing}]},
-                status=503,
-            )
 
         node = data.get("data") or {}
         relationships = node.get("relationships") or {}
@@ -198,28 +200,37 @@ class ScoreViewSet(BaseViewSet):
             resume_markdown = exporter.resume_markdown_export(resume)
             score_resume_id = resume_id
 
-        myScore = Score.objects.filter(
-            job_post_id=job_post_id, resume_id=score_resume_id, user_id=user_id
-        ).first()
-        if myScore:
-            myScore.status = "pending"
-            myScore.score = None
-            myScore.explanation = None
-            myScore.save()
-        else:
-            myScore = Score.objects.create(
-                job_post_id=job_post_id,
-                resume_id=score_resume_id,
-                user_id=user_id,
-                status="pending",
-            )
+        # Atomic so a refused enqueue leaves no Score parked on 'pending'.
+        # The 503 sentence is the exception's own — this view does not know
+        # what a provider or a credential is, which is the point (CC-302).
+        try:
+            with transaction.atomic():
+                myScore = Score.objects.filter(
+                    job_post_id=job_post_id,
+                    resume_id=score_resume_id,
+                    user_id=user_id,
+                ).first()
+                if myScore:
+                    myScore.status = "pending"
+                    myScore.score = None
+                    myScore.explanation = None
+                    myScore.save()
+                else:
+                    myScore = Score.objects.create(
+                        job_post_id=job_post_id,
+                        resume_id=score_resume_id,
+                        user_id=user_id,
+                        status="pending",
+                    )
 
-        enqueue(
-            "score",
-            score_id=myScore.id,
-            injected_prompt=injected_prompt,
-            trigger="score",
-        )
+                enqueue(
+                    "score",
+                    score_id=myScore.id,
+                    injected_prompt=injected_prompt,
+                    trigger="score",
+                )
+        except AiUnavailable as exc:
+            return Response({"errors": [{"detail": str(exc)}]}, status=503)
 
         ser = self.get_serializer()
         payload = {"data": ser.to_resource(myScore)}
